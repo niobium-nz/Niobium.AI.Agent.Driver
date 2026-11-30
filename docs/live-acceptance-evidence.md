@@ -63,6 +63,8 @@ At `2026-11-30T13:36:41Z`, the latest verified TEST deployment was `210c4fcdd4b5
 
 Before a positive listing, the TEST operator confirms effective flags, the native key policy, an approved registry-only window and the current job inventory. Verify that no registration and grant combination can dispatch, that tracked starts and access remain off, and that maintenance and the timer are off. The approved change must include restoration of the disabled baseline and protected health. [Registry-only settings](live-activation-and-rollback.md#activation-settings)
 
+The candidate deployment test reads back the seven explicit default-off execution settings on the Driver TEST Function App after provisioning. It uses the deployment runner's Azure login and writes only the selected setting names and states into the test report under `artifacts/deployed`. The result records the baseline for that deployment. Azure authentication policy, native key enforcement and grant inventory still need their operator checks. [Deployment test](../src/Niobium.AI.Agent.Driver.Deployment.Tests/TestExecutionSettingsTests.cs)
+
 ## Source and isolated verification
 
 The isolated snapshot below was recorded on `c3384d33745df758710d078484825fcf84b1bd32` during PR #7 preparation. The latest protected TEST workflow also passed source, local integration and coverage checks. [Latest build](https://github.com/niobium-nz/Niobium.AI.Agent.Driver/actions/runs/46404424343/job/141883432287)
