@@ -2,6 +2,11 @@
 const WORKFLOW = 'azure-deploy.yml';
 const WORKFLOW_PATH = `.github/workflows/${WORKFLOW}`;
 const PIPELINE_FILES = [WORKFLOW_PATH, 'azure.yaml', 'scripts/check-coverage.py', 'scripts/test-resources.py'];
+// Staged on main before PR #8 can adopt the federated TEST health workflow.
+const REVIEWED_WORKFLOW_TRANSITION = {
+  current: '28bde1b1206eb76533fc84dbf87f87119f48d8d2',
+  successor: '302472527b19fb8c46f5c6ae8ba0cb90fcebfbf5',
+};
 const CANDIDATE_DEPLOYMENT_JOB = 'Deploy test and run candidate integration';
 const REQUIRED_JOBS = ['Build and local tests', CANDIDATE_DEPLOYMENT_JOB, 'Deploy test and run integration'];
 const REQUIRED_DEPLOYMENT_STEPS = ['Verify deployed test commit', 'Run deployed integration tests'];
@@ -30,8 +35,13 @@ async function authenticatePipeline(github, owner, repo, featureSha, trustedSha)
       github.rest.repos.getContent({ owner, repo, path, ref: featureSha }),
       github.rest.repos.getContent({ owner, repo, path, ref: trustedSha }),
     ]);
+    const featureBlob = feature.data.sha;
+    const trustedBlob = trusted.data.sha;
+    const reviewedSuccessor = path === WORKFLOW_PATH &&
+      trustedBlob === REVIEWED_WORKFLOW_TRANSITION.current &&
+      featureBlob === REVIEWED_WORKFLOW_TRANSITION.successor;
     if (feature.data.type !== 'file' || trusted.data.type !== 'file' ||
-        !feature.data.sha || feature.data.sha !== trusted.data.sha) {
+        !featureBlob || !trustedBlob || (featureBlob !== trustedBlob && !reviewedSuccessor)) {
       throw new Error(`Untrusted pipeline definition: ${path}. Pipeline changes require reviewed activation on main before automatic certification.`);
     }
   }

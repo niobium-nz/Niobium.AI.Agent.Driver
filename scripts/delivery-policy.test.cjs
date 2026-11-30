@@ -7,8 +7,11 @@ const { execFileSync } = require('node:child_process');
 const { approvedHead, eligibleRun, testedRun, mergeEligibility, readiness, PIPELINE_FILES } = require('./delivery-policy.cjs');
 const { contractsChanged } = require('./package-policy.cjs');
 const trustedSha = 'a'.repeat(40);
+const workflowPath = '.github/workflows/azure-deploy.yml';
+const currentWorkflowBlob = '28bde1b1206eb76533fc84dbf87f87119f48d8d2';
+const reviewedWorkflowBlob = '302472527b19fb8c46f5c6ae8ba0cb90fcebfbf5';
 const run = { id: 42, head_sha: 'head', event: 'push', head_branch: 'feature/test', conclusion: 'success',
-  head_repository: { full_name: 'owner/repo' }, path: '.github/workflows/azure-deploy.yml',
+  head_repository: { full_name: 'owner/repo' }, path: workflowPath,
   updated_at: '2026-10-30T12:00:00Z', html_url: 'https://github.com/owner/repo/actions/runs/42' };
 
 function fixture() {
@@ -25,6 +28,7 @@ function fixture() {
       { name: 'Deploy test and run integration', conclusion: 'success' }],
     comparison: { status: 'ahead' },
     created: [], statuses: [], notices: [], contentReads: [], tamperedPath: null, missingTrustedPath: null,
+    mainWorkflowBlob: currentWorkflowBlob, featureWorkflowBlob: currentWorkflowBlob,
   };
   const github = {
     paginate: async (method, args) => { if (method === 'runs') assert.equal(args.head_sha, 'head'); return state[method]; },
@@ -38,7 +42,10 @@ function fixture() {
           state.contentReads.push(args);
           assert.ok(['head', trustedSha].includes(args.ref));
           if (args.ref === trustedSha && args.path === state.missingTrustedPath) throw new Error('Missing trusted file');
-          return { data: { type: 'file', sha: args.ref === 'head' && args.path === state.tamperedPath ? 'no-op-pipeline' : `blob:${args.path}` } };
+          let sha = `blob:${args.path}`;
+          if (args.path === workflowPath) sha = args.ref === trustedSha ? state.mainWorkflowBlob : state.featureWorkflowBlob;
+          if (args.ref === 'head' && args.path === state.tamperedPath) sha = 'no-op-pipeline';
+          return { data: { type: 'file', sha } };
         },
         compareCommits: async () => ({ data: state.comparison }), createCommitStatus: async status => state.statuses.push(status),
       },
@@ -125,6 +132,37 @@ test('a missing trusted file fails closed without bootstrapping from feature cod
   await assert.rejects(readiness(input), /Missing trusted file/);
   assert.deepEqual(input.state.statuses.map(status => status.state), ['failure']);
   assert.equal(input.state.created.length, 0);
+});
+
+test('the staged workflow still requires deployment and the pinned main harness', async () => {
+  const input = fixture();
+  input.state.featureWorkflowBlob = reviewedWorkflowBlob;
+  await readiness(input);
+  assert.equal(input.state.statuses.at(-1).state, 'success');
+  for (const removeEvidence of [state => { state.jobs[1].conclusion = 'skipped'; },
+    state => { state.jobs[2].steps[0].conclusion = 'skipped'; }]) {
+    const missing = fixture();
+    missing.state.featureWorkflowBlob = reviewedWorkflowBlob;
+    removeEvidence(missing.state);
+    await assert.rejects(readiness(missing), /no successful authenticated/);
+    assert.equal(missing.state.statuses.at(-1).state, 'failure');
+  }
+});
+
+test('a staged workflow authenticates only from its matching main blob with the other pipeline files intact', async () => {
+  const input = fixture();
+  input.state.featureWorkflowBlob = reviewedWorkflowBlob;
+  for (const path of PIPELINE_FILES.filter(path => path !== workflowPath)) {
+    input.state.tamperedPath = path;
+    await assert.rejects(readiness(input), /Untrusted pipeline definition/);
+  }
+  input.state.tamperedPath = null;
+  input.state.mainWorkflowBlob = 'b'.repeat(40);
+  await assert.rejects(readiness(input), /Untrusted pipeline definition/);
+  input.state.mainWorkflowBlob = reviewedWorkflowBlob;
+  await readiness(input);
+  input.state.featureWorkflowBlob = currentWorkflowBlob;
+  await assert.rejects(readiness(input), /Untrusted pipeline definition/);
 });
 
 test('pipeline proof pins both API reads to exact immutable commits', async () => {
