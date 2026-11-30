@@ -133,6 +133,7 @@ jobs:
           READONLY_EXPECTED_COMMIT: ${{ github.sha }}
           TEST_HEALTH_AUTH_MODE: ${{ vars.TEST_HEALTH_AUTH_MODE }}
           TEST_HEALTH_RESOURCE_APP_ID: ${{ secrets.TEST_HEALTH_RESOURCE_APP_ID }}
+          TEST_HEALTH_RESOURCE_URI: ${{ secrets.TEST_HEALTH_RESOURCE_URI }}
           TEST_HEALTH_VERIFIER_CLIENT_ID: ${{ secrets.TEST_HEALTH_VERIFIER_CLIENT_ID }}
           TEST_HEALTH_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: &test-health-check |
@@ -146,31 +147,40 @@ jobs:
           esac
 
           : "${TEST_HEALTH_RESOURCE_APP_ID:?Missing TEST health resource application ID}"
+          : "${TEST_HEALTH_RESOURCE_URI:?Missing TEST health resource Application ID URI}"
           : "${TEST_HEALTH_VERIFIER_CLIENT_ID:?Missing TEST health verifier client ID}"
           : "${TEST_HEALTH_TENANT_ID:?Missing TEST health verifier tenant ID}"
-          token=$(az account get-access-token --scope "api://${TEST_HEALTH_RESOURCE_APP_ID}/.default" \
+          token=$(az account get-access-token --scope "${TEST_HEALTH_RESOURCE_URI}/.default" \
             --query accessToken --output tsv --only-show-errors)
           READONLY_API_ACCESS_TOKEN="$token" python - <<'PYTHON'
           import base64
           import json
           import os
+          from uuid import UUID
 
-          tenant = os.environ["TEST_HEALTH_TENANT_ID"]
-          expected = {
-              "iss": f"https://login.microsoftonline.com/{tenant}/v2.0",
-              "tid": tenant,
-              "ver": "2.0",
-              "aud": os.environ["TEST_HEALTH_RESOURCE_APP_ID"],
-              "azp": os.environ["TEST_HEALTH_VERIFIER_CLIENT_ID"],
-              "roles": ["Gateway.Health.Read"],
+          def parse_guid(value):
+              if not isinstance(value, str):
+                  raise ValueError("Expected a string GUID")
+              return UUID(value)
+
+          identity_settings = {
+              "tid": "TEST_HEALTH_TENANT_ID",
+              "aud": "TEST_HEALTH_RESOURCE_APP_ID",
+              "azp": "TEST_HEALTH_VERIFIER_CLIENT_ID",
           }
           try:
               _, payload, _ = os.environ["READONLY_API_ACCESS_TOKEN"].split(".")
               claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+              if not isinstance(claims, dict):
+                  raise ValueError("Expected token claims")
+              expected_ids = {claim: parse_guid(os.environ[setting]) for claim, setting in identity_settings.items()}
+              actual_ids = {claim: parse_guid(claims.get(claim)) for claim in identity_settings}
           except ValueError:
-              raise SystemExit("Entra did not return a valid TEST health token payload.") from None
-          if (not isinstance(claims, dict) or "scp" in claims
-                  or any(claims.get(key) != value for key, value in expected.items())):
+              raise SystemExit("The TEST health token or configured identity IDs are invalid.") from None
+
+          if (actual_ids != expected_ids or "scp" in claims or claims.get("ver") != "2.0"
+                  or claims.get("iss") != f"https://login.microsoftonline.com/{expected_ids['tid']}/v2.0"
+                  or claims.get("roles") != ["Gateway.Health.Read"]):
               raise SystemExit("The TEST health verifier token does not have the expected identity, audience, and role.")
           print("Verified the TEST health verifier's v2 audience and application-only role.")
           PYTHON
