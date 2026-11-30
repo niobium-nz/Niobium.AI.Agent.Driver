@@ -84,6 +84,62 @@ class DeployedHealthTests(unittest.TestCase):
         opener.open.assert_not_called()
         self.assertIsNone(health.NoRedirect().redirect_request(None, None, 302, None, None, "https://other.invalid"))
 
+    def test_test_execution_settings_readback_uses_the_deployment_login_and_only_known_states(self):
+        environment = {"AZURE_RESOURCE_GROUP": health.TEST_RESOURCE_GROUP, "PATH": "synthetic",
+                       "AZURE_CONFIG_DIR": "health-only-login", "READONLY_API_ACCESS_TOKEN": "synthetic-health"}
+        rows = [{"name": name, "state": state} for name, state in health.TEST_EXECUTION_DEFAULTS.items()]
+        rows.append({"name": "unrelated", "state": "synthetic-private"})
+        with patch.object(health.subprocess, "check_output", return_value=json.dumps(rows)) as azure:
+            result = health.check_test_execution_settings(environment)
+        self.assertTrue(result["passed"])
+        self.assertEqual(health.TEST_EXECUTION_DEFAULTS, result["observed"])
+        args = azure.call_args.args[0]
+        self.assertEqual(args[:4], ["az", "functionapp", "config", "appsettings"])
+        self.assertEqual(args[args.index("--resource-group") + 1], health.TEST_RESOURCE_GROUP)
+        self.assertEqual(args[args.index("--name") + 1], "niobiumagents-func-test")
+        self.assertEqual(azure.call_args.kwargs["env"],
+                         {"AZURE_RESOURCE_GROUP": health.TEST_RESOURCE_GROUP, "PATH": "synthetic"})
+        self.assertEqual(health.subprocess.DEVNULL, azure.call_args.kwargs["stderr"])
+
+    def test_test_execution_settings_readback_rejects_unexpected_missing_and_duplicate_flags(self):
+        environment = {"AZURE_RESOURCE_GROUP": health.TEST_RESOURCE_GROUP}
+        default_rows = [{"name": name, "state": state} for name, state in health.TEST_EXECUTION_DEFAULTS.items()]
+        expected_name = default_rows[0]["name"]
+        for rows, state in [([{"name": expected_name, "state": "true"}, *default_rows[1:]], "true"),
+                            (default_rows[1:], "missing"), (default_rows + default_rows[:1], "duplicate"),
+                            ([{"name": expected_name, "state": "synthetic-private"}, *default_rows[1:]], "invalid")]:
+            with self.subTest(state=state), patch.object(health.subprocess, "check_output", return_value=json.dumps(rows)):
+                result = health.check_test_execution_settings(environment)
+                self.assertFalse(result["passed"])
+                self.assertEqual(state, result["observed"][expected_name])
+        with patch.object(health.subprocess, "check_output") as azure:
+            result = health.check_test_execution_settings({"AZURE_RESOURCE_GROUP": "rg-niobium-agents-prod"})
+            self.assertFalse(result["passed"])
+            azure.assert_not_called()
+
+    def test_workflow_requires_settings_readback_after_ready_test_health_only(self):
+        for event, stage, ready, flag_passed, read_flags, success in [
+            ("push", "test", True, True, True, True),
+            ("push", "test", True, False, True, False),
+            ("push", "test", False, True, False, False),
+            ("pull_request", "prod", True, False, False, True),
+        ]:
+            with self.subTest(event=event, stage=stage, ready=ready, flag_passed=flag_passed), TemporaryDirectory() as directory:
+                report = Path(directory) / "health.json"
+                environment = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": event, "AZURE_ENV_NAME": stage,
+                               "READONLY_API_URL": "https://driver.example.invalid", "READONLY_EXPECTED_COMMIT": "a" * 40}
+                flags = {"check": "test_execution_settings", "passed": flag_passed}
+                with (patch.dict("os.environ", environment, clear=True),
+                      patch("sys.argv", ["health", "--report", str(report)]),
+                      patch.object(health, "check", return_value=ready),
+                      patch.object(health, "check_test_execution_settings", return_value=flags) as check_flags,
+                      patch("sys.stdout", new_callable=io.StringIO)):
+                    self.assertEqual(0 if success else 1, health.main())
+                result = json.loads(report.read_text())
+                self.assertEqual(read_flags, check_flags.called)
+                self.assertEqual(2 if read_flags else 1, len(result["checks"]))
+                self.assertEqual(success, result["success"])
+
     def test_origin_is_read_from_the_named_function_in_each_environment(self):
         for environment in ("test", "prod"):
             function = f"driver-func-{environment}"
