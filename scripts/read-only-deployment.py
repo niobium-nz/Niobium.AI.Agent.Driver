@@ -1,5 +1,6 @@
 """Verify deployed health and the ordinary GitHub TEST execution settings."""
 import argparse
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,65 @@ def check_test_execution_settings(environment):
     return {**result, "passed": observed == TEST_EXECUTION_DEFAULTS, "observed": observed}
 
 
+def public_test_response(client, origin, path):
+    request = Request(origin + path, headers={"Accept": "application/json, text/event-stream"}, method="GET")
+    try:
+        return client.open(request, timeout=8)
+    except HTTPError as error:
+        return error
+    except (OSError, HTTPException, ValueError):
+        return None
+
+
+def observe_test_oauth_discovery(origin, resource_uri, tenant_id, opener=None):
+    origin = origin.rstrip("/")
+    if not re.fullmatch(r"https://niobiumagents-func-test(?:-[a-z0-9]+)?(?:\.[a-z0-9-]+)*\.azurewebsites\.net", origin):
+        return {"reason": "unexpected_test_origin"}
+    client = opener or build_opener(NoRedirect(), ProxyHandler({}))
+    mcp_path = "/runtime/webhooks/mcp"
+    metadata_root = "/.well-known/oauth-protected-resource"
+    paths = {"root": metadata_root, "mcp": metadata_root + mcp_path}
+    expected_scope = resource_uri.rstrip("/") + "/AgentGateway.Dispatch" if resource_uri else None
+    expected_issuer = f"https://login.microsoftonline.com/{tenant_id}/v2.0" if tenant_id else None
+    report = {"anonymous_mcp_status": None, "bearer_challenge": False, "metadata_reference": "missing",
+              "expected_scope_configured": bool(expected_scope), "metadata": {}}
+    response = public_test_response(client, origin, mcp_path)
+    if response is not None:
+        with response:
+            report["anonymous_mcp_status"] = response.getcode()
+            challenge = ", ".join(response.headers.get_all("WWW-Authenticate", []))
+            report["bearer_challenge"] = bool(re.search(r"(?:^|,\s*)Bearer(?:\s|$)", challenge, re.IGNORECASE))
+            reference = re.search(r'\bresource_metadata\s*=\s*"([^"\r\n]+)"', challenge, re.IGNORECASE)
+            if reference:
+                report["metadata_reference"] = next(
+                    (kind for kind, path in paths.items() if reference.group(1) == origin + path), "other")
+
+    for kind, path in paths.items():
+        metadata = {"status": None}
+        report["metadata"][kind] = metadata
+        response = public_test_response(client, origin, path)
+        if response is None:
+            continue
+        with response:
+            metadata["status"] = response.getcode()
+            if metadata["status"] != 200:
+                continue
+            try:
+                raw = response.read(8193)
+                document = json.loads(raw) if len(raw) <= 8192 else None
+            except (OSError, HTTPException, ValueError, RecursionError):
+                document = None
+            metadata["json_object"] = isinstance(document, dict)
+            if not metadata["json_object"]:
+                continue
+            resource = document.get("resource")
+            scopes, issuers = document.get("scopes_supported"), document.get("authorization_servers")
+            metadata["resource"] = "mcp" if resource == origin + mcp_path else "origin" if resource == origin else "other"
+            metadata["dispatch_scope_advertised"] = bool(expected_scope and isinstance(scopes, list) and expected_scope in scopes)
+            metadata["tenant_v2_issuer_advertised"] = bool(expected_issuer and isinstance(issuers, list) and expected_issuer in issuers)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, required=True)
@@ -125,6 +185,11 @@ def main():
             settings_check = check_test_execution_settings(os.environ)
             report["checks"].append(settings_check)
             print("TEST execution settings " + json.dumps(settings_check, sort_keys=True))
+            if settings_check["passed"]:
+                observation = observe_test_oauth_discovery(os.environ["READONLY_API_URL"],
+                                                        os.environ.get("TEST_HEALTH_RESOURCE_URI"),
+                                                        os.environ.get("TEST_HEALTH_TENANT_ID"))
+                print("TEST OAuth discovery " + json.dumps(observation, sort_keys=True))
         report["success"] = all(entry["passed"] for entry in report["checks"])
     finally:
         args.report.parent.mkdir(parents=True, exist_ok=True)
