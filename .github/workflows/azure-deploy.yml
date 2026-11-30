@@ -117,11 +117,69 @@ jobs:
           azd deploy --no-prompt
       - name: Resolve deployed test host
         run: python scripts/test-resources.py
+      - name: Azure login for TEST health verifier
+        if: vars.TEST_HEALTH_AUTH_MODE == 'federation' || vars.TEST_HEALTH_AUTH_MODE == 'required'
+        uses: azure/login@v3
+        env: &test-health-azure-config
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/niobium-test-health
+        with: &test-health-login
+          client-id: ${{ secrets.TEST_HEALTH_VERIFIER_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
       - name: Verify deployed test commit
         timeout-minutes: 5
-        env:
+        env: &test-health-settings
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/niobium-test-health
           READONLY_EXPECTED_COMMIT: ${{ github.sha }}
-        run: python scripts/read-only-deployment.py --report artifacts/deployed/health.json
+          TEST_HEALTH_AUTH_MODE: ${{ vars.TEST_HEALTH_AUTH_MODE }}
+          TEST_HEALTH_RESOURCE_APP_ID: ${{ secrets.TEST_HEALTH_RESOURCE_APP_ID }}
+          TEST_HEALTH_VERIFIER_CLIENT_ID: ${{ secrets.TEST_HEALTH_VERIFIER_CLIENT_ID }}
+          TEST_HEALTH_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: &test-health-check |
+          set -euo pipefail
+          health=(python scripts/read-only-deployment.py --report artifacts/deployed/health.json)
+          mode="${TEST_HEALTH_AUTH_MODE:-scaffold}"
+          case "$mode" in
+            scaffold) exec "${health[@]}" ;;
+            federation|required) ;;
+            *) echo 'TEST_HEALTH_AUTH_MODE must be scaffold, federation, or required.' >&2; exit 1 ;;
+          esac
+
+          : "${TEST_HEALTH_RESOURCE_APP_ID:?Missing TEST health resource application ID}"
+          : "${TEST_HEALTH_VERIFIER_CLIENT_ID:?Missing TEST health verifier client ID}"
+          : "${TEST_HEALTH_TENANT_ID:?Missing TEST health verifier tenant ID}"
+          token=$(az account get-access-token --scope "api://${TEST_HEALTH_RESOURCE_APP_ID}/.default" \
+            --query accessToken --output tsv --only-show-errors)
+          READONLY_API_ACCESS_TOKEN="$token" python - <<'PYTHON'
+          import base64
+          import json
+          import os
+
+          tenant = os.environ["TEST_HEALTH_TENANT_ID"]
+          expected = {
+              "iss": f"https://login.microsoftonline.com/{tenant}/v2.0",
+              "tid": tenant,
+              "ver": "2.0",
+              "aud": os.environ["TEST_HEALTH_RESOURCE_APP_ID"],
+              "azp": os.environ["TEST_HEALTH_VERIFIER_CLIENT_ID"],
+              "roles": ["Gateway.Health.Read"],
+          }
+          try:
+              _, payload, _ = os.environ["READONLY_API_ACCESS_TOKEN"].split(".")
+              claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+          except ValueError:
+              raise SystemExit("Entra did not return a valid TEST health token payload.") from None
+          if (not isinstance(claims, dict) or "scp" in claims
+                  or any(claims.get(key) != value for key, value in expected.items())):
+              raise SystemExit("The TEST health verifier token does not have the expected identity, audience, and role.")
+          print("Verified the TEST health verifier's v2 audience and application-only role.")
+          PYTHON
+
+          if [[ "$mode" == required ]]; then
+            READONLY_API_ACCESS_TOKEN="$token" "${health[@]}" --require-authentication
+          else
+            exec "${health[@]}"
+          fi
       - name: Run deployed integration tests
         timeout-minutes: 5
         run: dotnet test --project src/Niobium.AI.Agent.Driver.Deployment.Tests/Niobium.AI.Agent.Driver.Deployment.Tests.csproj --configuration Release --report-trx --results-directory artifacts/deployed
@@ -178,13 +236,17 @@ jobs:
       - name: Resolve trusted test host
         if: steps.source.outputs.available == 'true'
         run: python scripts/test-resources.py
+      - name: Azure login for TEST health verifier
+        if: steps.source.outputs.available == 'true' && (vars.TEST_HEALTH_AUTH_MODE == 'federation' || vars.TEST_HEALTH_AUTH_MODE == 'required')
+        uses: azure/login@v3
+        env: *test-health-azure-config
+        with: *test-health-login
       - name: Run trusted deployed integration tests at ${{ steps.source.outputs.sha }}
         id: health
         if: steps.source.outputs.available == 'true'
         timeout-minutes: 5
-        env:
-          READONLY_EXPECTED_COMMIT: ${{ github.sha }}
-        run: python scripts/read-only-deployment.py --report artifacts/deployed/health.json
+        env: *test-health-settings
+        run: *test-health-check
       - name: Upload trusted deployed test results
         if: always() && steps.source.outputs.available == 'true'
         uses: actions/upload-artifact@v4
