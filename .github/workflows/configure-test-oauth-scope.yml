@@ -1,0 +1,96 @@
+name: Configure TEST OAuth discovery scope
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/configure-test-oauth-scope.yml]
+
+concurrency:
+  group: test-deploy
+  cancel-in-progress: false
+  queue: max
+
+permissions: {}
+
+jobs:
+  configure:
+    if: github.repository == 'niobium-nz/Niobium.AI.Agent.Driver'
+    runs-on: ubuntu-latest
+    environment: test
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: read
+      statuses: read
+    env:
+      AZURE_ENV_NAME: test
+      AZURE_RESOURCE_GROUP: rg-niobium-agents-test
+      APP_SHORT_NAME: niobiumagents
+      AZURE_CORE_COLLECT_TELEMETRY: 'no'
+    steps:
+      - name: Verify the reviewed TEST deployment
+        id: deployment
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { data: main } = await github.rest.repos.getBranch({ ...context.repo, branch: 'main' });
+            if (main.commit.sha !== context.sha) {
+              core.setFailed('The scope configuration revision was superseded.');
+              return;
+            }
+            const { data: pulls } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+              ...context.repo, commit_sha: context.sha
+            });
+            const pr = pulls.find(pull => pull.merged_at && pull.merge_commit_sha === context.sha &&
+              pull.base.ref === 'main' && pull.head.repo?.full_name === `${context.repo.owner}/${context.repo.repo}` &&
+              pull.head.ref === 'feature/correct-test-oauth-discovery-scope');
+            if (!pr) {
+              core.setFailed('This merge is outside the approved TEST discovery configuration.');
+              return;
+            }
+            const { data: status } = await github.rest.repos.getCombinedStatusForRef({ ...context.repo, ref: pr.head.sha });
+            const latestDeployment = status.statuses.find(check => check.context === 'Test deployment verified');
+            if (latestDeployment?.state !== 'success') {
+              core.setFailed('The reviewed TEST commit has no successful deployment verification.');
+              return;
+            }
+            core.setOutput('sha', pr.head.sha);
+      - uses: actions/checkout@v4
+        if: steps.deployment.outputs.sha != ''
+        with:
+          persist-credentials: false
+      - name: Azure TEST deployment login
+        if: steps.deployment.outputs.sha != ''
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Resolve the deployed TEST host
+        if: steps.deployment.outputs.sha != ''
+        run: python scripts/test-resources.py
+      - name: Azure TEST health verifier login
+        if: steps.deployment.outputs.sha != ''
+        uses: azure/login@v3
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/niobium-test-health
+        with:
+          client-id: ${{ secrets.TEST_HEALTH_VERIFIER_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Preserve and verify the TEST discovery scope
+        if: steps.deployment.outputs.sha != ''
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/niobium-test-health
+          READONLY_EXPECTED_COMMIT: ${{ steps.deployment.outputs.sha }}
+          TEST_HEALTH_AUTH_MODE: ${{ vars.TEST_HEALTH_AUTH_MODE }}
+          TEST_HEALTH_RESOURCE_URI: ${{ secrets.TEST_HEALTH_RESOURCE_URI }}
+          TEST_HEALTH_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$TEST_HEALTH_AUTH_MODE" == required ]] || { echo 'Required TEST health verification is mandatory.' >&2; exit 1; }
+          : "${TEST_HEALTH_RESOURCE_URI:?Missing the approved TEST resource URI}"
+          token=$(az account get-access-token --scope "${TEST_HEALTH_RESOURCE_URI%/}/.default" \
+            --query accessToken --output tsv --only-show-errors)
+          READONLY_API_ACCESS_TOKEN="$token" python scripts/configure_test_oauth_scope.py

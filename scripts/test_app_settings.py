@@ -7,12 +7,28 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TEST_SCOPE = "api://synthetic-resource/AgentGateway.Dispatch"
+FAKE_SCOPE_CLI = r"""
+function global:az {
+    $global:LASTEXITCODE = 0
+    Add-Content -LiteralPath $env:FAKE_AZ_LOG -Value ($args -join ' ')
+    if ($args[1] -eq 'list') {
+        Write-Output 'niobiumagents-kv-test'
+    } elseif ($env:FAKE_AZ_ERROR) {
+        $global:LASTEXITCODE = 1
+        Write-Output "ERROR: ($env:FAKE_AZ_ERROR) synthetic failure"
+    } else {
+        Write-Output $env:FAKE_AZ_SCOPE
+    }
+}
+& $env:HOOK_SCRIPT -OutputPath $env:PARAMETER_FILE
+"""
 
 
 class AppSettingsTests(unittest.TestCase):
     def generate(self, path, settings):
         environment = {name: value for name, value in os.environ.items()
-                       if not name.upper().startswith("APPSETTING_")}
+                       if not name.upper().startswith("APPSETTING_") and name.upper() != "AZURE_ENV_NAME"}
         environment.update(settings)
         return subprocess.run(
             ["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
@@ -81,6 +97,50 @@ class AppSettingsTests(unittest.TestCase):
                 text=True, capture_output=True, check=True)
             self.assertEqual(path.read_text(), original)
             self.assertFalse(Path(str(path) + ".backup").exists())
+
+    def generate_with_scope_vault(self, *, target="test", scope=TEST_SCOPE, error=""):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parameters = root / "main.bicepparam"
+            parameters.write_text("using 'main.bicep'\n")
+            wrapper = root / "invoke.ps1"
+            wrapper.write_text(FAKE_SCOPE_CLI)
+            log = root / "azure.txt"
+            environment = {name: value for name, value in os.environ.items()
+                           if not name.upper().startswith("APPSETTING_")}
+            environment.update({"AZURE_ENV_NAME": target, "AZURE_RESOURCE_GROUP": f"rg-niobium-agents-{target}",
+                                "HOOK_SCRIPT": str(ROOT / "infra/scripts/SetAppSettings.ps1"),
+                                "PARAMETER_FILE": str(parameters), "FAKE_AZ_LOG": str(log),
+                                "FAKE_AZ_SCOPE": scope, "FAKE_AZ_ERROR": error})
+            result = subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(wrapper)],
+                                    env=environment, text=True, capture_output=True)
+            return result, parameters.read_text(), log.read_text().splitlines() if log.exists() else []
+
+    def test_approved_test_scope_reprovisions_without_an_existing_app(self):
+        result, parameters, calls = self.generate_with_scope_vault()
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(f"param testOAuthDiscoveryScope = '{TEST_SCOPE}'", parameters)
+        self.assertNotIn(TEST_SCOPE, result.stdout + result.stderr)
+        self.assertEqual(2, len(calls))
+        self.assertIn("keyvault secret show --vault-name niobiumagents-kv-test --name oauth-prm-discovery-scope", calls[1])
+
+    def test_production_skips_test_scope_and_unconfigured_test_emits_no_scope(self):
+        for settings in ({"target": "prod"}, {"scope": "disabled"}, {"error": "SecretNotFound"}):
+            with self.subTest(settings=settings):
+                result, parameters, calls = self.generate_with_scope_vault(**settings)
+
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertNotIn("testOAuthDiscoveryScope", parameters)
+                if settings.get("target") == "prod":
+                    self.assertEqual([], calls)
+
+    def test_failed_vault_read_stops_before_generating_parameters(self):
+        result, parameters, _ = self.generate_with_scope_vault(error="Forbidden")
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("using 'main.bicep'\n", parameters)
+        self.assertNotIn("synthetic failure", result.stderr)
 
 
 if __name__ == "__main__":
