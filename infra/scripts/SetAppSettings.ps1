@@ -84,8 +84,9 @@ if ($env:AZURE_ENV_NAME -ceq 'test' -and $env:AZURE_RESOURCE_GROUP -ceq 'rg-niob
 				GatewayAuthenticationOptions__AllowedClientIds__0 = $caller.allowedClientId.ToLowerInvariant()
 				GatewayAuthenticationOptions__RequiredScope = 'AgentGateway.Dispatch'
 				AgentGatewayOptions__InternalWorkspaceKey = $caller.workspaceKey
-				# The existing Bicep projection builds the reference. The token stays in the vault.
-				"KV_AgentGatewayOptions__CredentialAliases__$($caller.credentialAlias)" = ''
+				# App Service setting names cannot include the hyphens allowed in credential aliases.
+				AgentGatewayCredentialReference__Alias = $caller.credentialAlias
+				AgentGatewayCredentialReference__Value = "@Microsoft.KeyVault(SecretUri=https://$($testVault).vault.azure.net/secrets/AgentGatewayOptions--CredentialAliases--$($caller.credentialAlias)/)"
 			}
 		}
 	}

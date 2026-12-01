@@ -2,6 +2,9 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using Microsoft.Azure.Functions.Worker.Extensions.Mcp;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
@@ -30,6 +33,49 @@ public sealed class GatewayReviewRegressionTests
         Assert.AreNotEqual(original.IdempotencyKey, other.IdempotencyKey);
         Assert.AreEqual(other.IdempotencyKey, retry.IdempotencyKey);
         CollectionAssert.AreEqual(other.Body.ToArray(), retry.Body.ToArray());
+    }
+
+    [TestMethod]
+    public void ProvisionedCredentialReferencePreservesTheCanonicalAlias()
+    {
+        HostApplicationBuilder builder = new(new HostApplicationBuilderSettings { DisableDefaults = true });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AgentGatewayCredentialReference:Alias"] = "workspace--test",
+            ["AgentGatewayCredentialReference:Value"] = "synthetic-provisioned-credential",
+            ["AgentGatewayOptions:CredentialAliases:existing"] = "synthetic-existing-credential"
+        });
+        builder.AddAgentGateway();
+        using ServiceProvider services = builder.Services.BuildServiceProvider();
+
+        AgentGatewayOptions options = services.GetRequiredService<IOptions<AgentGatewayOptions>>().Value;
+        Assert.IsFalse(options.Enabled);
+        Assert.AreEqual("synthetic-provisioned-credential", options.CredentialAliases["workspace--test"]);
+        Assert.AreEqual("synthetic-existing-credential", options.CredentialAliases["existing"]);
+    }
+
+    [TestMethod]
+    [DataRow("workspace--test", null, false)]
+    [DataRow(null, "synthetic-provisioned-credential", false)]
+    [DataRow("workspace_test", "synthetic-provisioned-credential", false)]
+    [DataRow("workspace--test", "synthetic-provisioned-credential", true)]
+    public void ProvisionedCredentialReferenceRejectsAnInvalidOrConflictingEntry(
+        string? alias, string? value, bool duplicateAlias)
+    {
+        HostApplicationBuilder builder = new(new HostApplicationBuilderSettings { DisableDefaults = true });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["AgentGatewayCredentialReference:Alias"] = alias,
+            ["AgentGatewayCredentialReference:Value"] = value
+        });
+        if (duplicateAlias)
+        {
+            builder.Configuration["AgentGatewayOptions:CredentialAliases:workspace--test"] = "synthetic-existing-credential";
+        }
+        builder.AddAgentGateway();
+        using ServiceProvider services = builder.Services.BuildServiceProvider();
+
+        Assert.ThrowsExactly<OptionsValidationException>(() => _ = services.GetRequiredService<IOptions<AgentGatewayOptions>>().Value);
     }
 
     [TestMethod]

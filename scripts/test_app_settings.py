@@ -15,7 +15,7 @@ TEST_CALLER = {
     "audience": "22222222-2222-2222-2222-222222222222",
     "allowedClientId": "33333333-3333-3333-3333-333333333333",
     "workspaceKey": "synthetic-test",
-    "credentialAlias": "synthetic-credential",
+    "credentialAlias": "synthetic--credential",
 }
 TEST_CALLER_SCOPE = f"api://{TEST_CALLER['audience']}/AgentGateway.Dispatch"
 FAKE_SCOPE_CLI = r"""
@@ -184,14 +184,19 @@ class AppSettingsTests(unittest.TestCase):
             "GatewayAuthenticationOptions__AllowedClientIds__0": TEST_CALLER["allowedClientId"],
             "GatewayAuthenticationOptions__RequiredScope": "AgentGateway.Dispatch",
             "AgentGatewayOptions__InternalWorkspaceKey": TEST_CALLER["workspaceKey"],
-            "KV_AgentGatewayOptions__CredentialAliases__synthetic-credential": "",
+            "AgentGatewayCredentialReference__Alias": TEST_CALLER["credentialAlias"],
+            "AgentGatewayCredentialReference__Value": (
+                "@Microsoft.KeyVault(SecretUri=https://niobiumagents-kv-test.vault.azure.net/secrets/"
+                f"AgentGatewayOptions--CredentialAliases--{TEST_CALLER['credentialAlias']}/)"
+            ),
         }
         self.assertEqual(len(expected_settings), parameters.count("    name: "))
         for name, value in expected_settings.items():
             self.assertIn(f"name: '{name}'\n    value: '{value}'", parameters)
+            self.assertRegex(name, r"^[a-zA-Z0-9_.]+$")
         self.assertIn("keyvault secret show --vault-name niobiumagents-kv-test --name gateway-caller-configuration", calls[2])
         self.assertEqual(3, len(calls))
-        self.assertNotIn("synthetic-credential", "\n".join(calls))
+        self.assertNotIn(TEST_CALLER["credentialAlias"], "\n".join(calls))
         self.assertNotIn(TEST_CALLER["allowedClientId"], result.stdout + result.stderr)
 
     def test_test_caller_does_not_project_to_production_other_groups_or_disabled_configuration(self):
@@ -205,6 +210,7 @@ class AppSettingsTests(unittest.TestCase):
                 result, parameters, calls = self.generate_with_scope_vault(scope=TEST_CALLER_SCOPE, **settings)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertNotIn("GatewayAuthenticationOptions", parameters)
+                self.assertNotIn("AgentGatewayCredentialReference", parameters)
                 self.assertNotIn("CredentialAliases", parameters)
                 if "target" in settings or "resource_group" in settings:
                     self.assertEqual([], calls)
@@ -219,6 +225,7 @@ class AppSettingsTests(unittest.TestCase):
             {"caller": caller, "scope": "disabled"},
             {"caller": caller, "runner_settings": {"APPSETTING_GatewayAuthenticationOptions__Audience": "other"}},
             {"caller": caller, "runner_settings": {"APPSETTING_GatewayAuthenticationOptions__AllowedClientIds__1": "other"}},
+            {"caller": caller, "runner_settings": {"APPSETTING_AgentGatewayCredentialReference__Value": "other"}},
             {"caller": caller, "runner_settings": {"APPSETTING_KV_AgentGatewayOptions__CredentialAliases__other": "other"}},
         )
         for settings in cases:

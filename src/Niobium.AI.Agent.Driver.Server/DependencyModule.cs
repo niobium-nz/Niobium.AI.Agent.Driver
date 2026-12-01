@@ -1,4 +1,5 @@
 using Microsoft.Azure.Functions.Worker.Builder;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -20,6 +21,19 @@ public static class DependencyModule
         Niobium.Platform.StorageTable.DependencyModule.AddDatabase(builder);
         builder.Services.AddAgentGatewayCore();
         builder.Services.AddOptions<AgentGatewayOptions>().BindConfiguration(nameof(AgentGatewayOptions))
+            .PostConfigure<IConfiguration>(static (options, configuration) =>
+            {
+                IConfigurationSection reference = configuration.GetSection("AgentGatewayCredentialReference");
+                string? alias = reference["Alias"];
+                string? value = reference["Value"];
+                if (alias is null && value is null) { return; }
+                if (alias is null || !IdentifierRules.IsAlias(alias) || string.IsNullOrWhiteSpace(value)
+                    || !options.CredentialAliases.TryAdd(alias, value))
+                {
+                    throw new OptionsValidationException(Options.DefaultName, typeof(AgentGatewayOptions),
+                        ["The gateway credential reference requires a valid, unique alias and a value."]);
+                }
+            })
             .Validate(o => o.IsValid(), "Invalid AgentGatewayOptions.").ValidateOnStart();
         builder.Services.AddOptions<GatewayAuthenticationOptions>().BindConfiguration(nameof(GatewayAuthenticationOptions))
             .Validate<IOptions<AgentGatewayOptions>>((o, g) => !g.Value.Enabled || o.IsValid(),
