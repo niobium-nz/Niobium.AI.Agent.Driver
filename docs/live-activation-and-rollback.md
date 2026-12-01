@@ -27,6 +27,14 @@ Tracked starts use `EnableTrackedJobs` and completion/result reads use `EnableTr
 
 Global disable is an emergency stop. It also stops completion and result access. Record the access impact, restore callback/read availability when approved, and keep the version-2-aware build for existing version-2 rows. The prior configuration snapshot and reviewed run identify the inverse changes. If an effect may already be external, suspend the affected path and assign reconciliation to the operator.
 
+## TEST OAuth discovery scope
+
+The reviewed configuration workflow uses the TEST deployment lock. It verifies protected health on the reviewed candidate and reads the seven default-off flags before touching `WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES`. It confirms a private snapshot in `niobiumagents-kv-test` before writing. The `oauth-prm-rollback-<run>-<attempt>` reference identifies that snapshot. The existing App Service module retains settings outside its declared provisioning inputs. [Configuration workflow](../.github/workflows/configure-test-oauth-scope.yml) · [Pinned App Service module](https://github.com/Azure/bicep-registry-modules/blob/avm/res/web/site/0.24.0/avm/res/web/site/main.bicep)
+
+1. If protected health, flags or discovery verification fail after the write, the workflow restores the prior setting when the observed value still matches the attempted change. If another operator has changed it, the workflow keeps their value and reports the rollback reference for reconciliation.
+2. For operator recovery, coordinate a TEST window and check the current deployed commit and setting. Have an authorized vault operator read the snapshot privately. Restore the exact `previous` value on the TEST app. A JSON `null` means remove only the discovery scope setting. An empty string means restore the setting with an empty value. Record the reference without recording the setting value.
+3. Verify protected exact-commit health, anonymous denial and all seven disabled execution settings again after the app settles. Inspect the OAuth challenge separately. Restoring an earlier discovery value can also restore its earlier behavior. Record whether health and flags recovered and whether interactive OAuth still needs acceptance.
+
 ## Verification
 
 Use the isolated `AgentJobMaintenanceTests`, `AgentJobSecurityTests`, `AgentFollowUpTests` and real Table adapter tests for claims, retained state, result and callback access, retention and route revocation. Record this separately from actual TEST setting restoration, worker state and outstanding work in the [evidence record](live-acceptance-evidence.md).

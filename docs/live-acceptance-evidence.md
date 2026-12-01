@@ -2,6 +2,16 @@
 
 Use the approved scope for live setup, feature deployment and agent execution. The GitHub evidence records the protected TEST health transition and the subsequent execution-settings readback. Azure ingress, storage and interactive workspace evidence remain pending. See the [runbook](live-acceptance-runbook.md) and [rollback procedure](live-activation-and-rollback.md).
 
+## Baseline before the TEST OAuth discovery correction
+
+| Check | Status | Evidence and remaining owner |
+| --- | --- | --- |
+| TEST protected health and execution defaults | PASS | Run `46540254054` completed at `2026-11-30T23:59:21Z` on `5b7a8d805d8082d042f46b76d2aaac7acb89444b`. Both runners passed required exact-commit health and all seven disabled execution settings. Zero agent executions were initiated. [TEST run](https://github.com/niobium-nz/Niobium.AI.Agent.Driver/actions/runs/46540254054) |
+| TEST protected resource metadata | FAIL | The same run observed an anonymous MCP HTTP 401 and a same-origin metadata URI. Both protected resource metadata documents returned HTTP 200 with the expected resource and tenant v2 issuer. The full delegated dispatch scope was missing from both. The TEST deployment operator owns the approved setting correction and its rollback reference. [Observation](https://github.com/niobium-nz/Niobium.AI.Agent.Driver/pull/10) |
+| Production deployed health | PASS | Run `46533003146` completed at `2026-11-30T23:08:17Z` on merged commit `b8bffe94e50d6d20e43f00b260c657bb00edd9c3`. The GET-only exact-commit check passed. The production operator owns independent effective flag readback. [Production run](https://github.com/niobium-nz/Niobium.AI.Agent.Driver/actions/runs/46533003146) |
+
+Interactive ChatGPT OAuth remains BLOCKED pending a real TEST connector sign-in and refresh. The disabled execution settings stay in force during the discovery correction. [TEST scope rollback](live-activation-and-rollback.md#test-oauth-discovery-scope)
+
 ## Repository and deployed-health baseline
 
 | Check | Status | Expected and observed evidence |
