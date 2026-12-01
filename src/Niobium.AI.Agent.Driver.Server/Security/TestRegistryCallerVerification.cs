@@ -1,7 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Niobium.AI.Agent.Driver.Contracts;
 using Niobium.AI.Agent.Driver.Core;
 using Niobium.AI.Agent.Driver.Core.Entities;
 
@@ -12,15 +11,9 @@ public sealed class TestRegistryCallerVerification(IConfiguration configuration,
     ILogger<TestRegistryCallerVerification> logger)
 {
     private readonly IConfigurationSection settings = configuration.GetSection(nameof(TestRegistryCallerVerification));
-    private readonly DateTimeOffset latestExpiry = clock.GetUtcNow().AddMinutes(15);
+    public bool IsConfigured => settings.Exists();
 
-    public void RequireListingOnly(string? toolName)
-    {
-        if (settings.Exists() && (toolName != "list_agents" || !TryGetWindow(out _)))
-        {
-            throw new GatewayException(GatewayError.GatewayDisabled);
-        }
-    }
+    public bool AllowsListing(string? toolName) => toolName == "list_agents" && TryGetWindow(out _);
 
     public void RecordSuccessfulListing(CallerContext caller)
     {
@@ -39,10 +32,12 @@ public sealed class TestRegistryCallerVerification(IConfiguration configuration,
         return Guid.TryParseExact(settings["RunId"], "N", out runId) && runId != Guid.Empty
             && configuration["WEBSITE_SITE_NAME"] == "niobiumagents-func-test"
             && configuration["WEBSITE_RESOURCE_GROUP"] == "rg-niobium-agents-test"
-            && DateTimeOffset.TryParseExact(settings["ExpiresUtc"], "yyyy-MM-dd'T'HH:mm:ss'Z'",
-                CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                out DateTimeOffset expires)
-            && expires > now && expires <= latestExpiry
+            && TryGetTime("OpensUtc", out DateTimeOffset opens) && TryGetTime("ExpiresUtc", out DateTimeOffset expires)
+            && opens <= now && expires > now && expires - opens <= TimeSpan.FromMinutes(15)
             && AgentJob.IsPrincipal(primary) && AgentJob.IsPrincipal(secondary) && primary != secondary;
     }
+
+    private bool TryGetTime(string key, out DateTimeOffset timestamp) =>
+        DateTimeOffset.TryParseExact(settings[key], "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out timestamp);
 }

@@ -47,11 +47,11 @@ Record the prior caller settings and vault configuration version before staging.
 
 Use only the reviewed TEST commit in an approved registry-only window. Before opening it, confirm protected exact-commit health, all seven disabled execution controls, an empty registration and grant registry, and the two approved Entra assignments. Agree on the rollback deadline and the operator who will restore the baseline.
 
-Set the four temporary fields in the `TestRegistryCallerVerification` configuration section together with `AgentGatewayOptions__Enabled=true`. Use a fresh 32-character GUID for `RunId`, an `ExpiresUtc` timestamp in `yyyy-MM-ddTHH:mm:ssZ` format within 15 minutes, and the distinct canonical `PrimaryPrincipal` and `SecondaryPrincipal` keys. Derive the keys from the approved TEST tenant, issuer, user object IDs and OAuth client. Keep the keys in the restricted operator session.
+Keep all seven execution controls disabled throughout the check. Set the five temporary fields in the `TestRegistryCallerVerification` configuration section together. Use a fresh 32-character GUID for `RunId`, fixed `OpensUtc` and `ExpiresUtc` timestamps in `yyyy-MM-ddTHH:mm:ssZ` format at most 15 minutes apart, and the distinct canonical `PrimaryPrincipal` and `SecondaryPrincipal` keys. Derive the keys from the approved TEST tenant, issuer, user object IDs and OAuth client. Keep the keys in the restricted operator session.
 
-The exact TEST Function App permits only `list_agents` during the window and applies its normal signed bearer validation. A successful listing emits `TEST registry caller verified` with the run marker and one of `A`, `B` or `unmatched`. Capture the two expected labels, empty results and times. Stop the window on an unexpected result. An expired or invalid window denies tool authorization.
+The exact TEST Function App permits only `list_agents` during the window and applies its normal signed bearer validation. A grant row in the caller's partition blocks the listing. A successful listing emits `TEST registry caller verified` with the run marker and one of `A`, `B` or `unmatched`. Capture the two expected labels, empty results and times. Stop the window on an unexpected result. An expired or invalid window denies tool authorization, and a configured window conflicts with global execution enablement.
 
-Restore `AgentGatewayOptions__Enabled=false` before clearing the four temporary settings. Confirm the seven disabled values, empty registries and protected exact-commit health after rollback. Store outcome counts and labels in the restricted acceptance record.
+Verify all seven execution controls are disabled before clearing the five temporary settings. Confirm the same controls, empty registries and protected exact-commit health after rollback. Store outcome counts and labels in the restricted acceptance record.
 
 ## Verification
 

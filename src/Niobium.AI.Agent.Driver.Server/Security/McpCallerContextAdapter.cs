@@ -23,11 +23,13 @@ public sealed class McpCallerContextAdapter(IOptions<GatewayAuthenticationOption
 {
     public async Task<CallerContext> GetAsync(ToolInvocationContext invocation, CancellationToken cancellationToken)
     {
-        if (!gateway.Value.Enabled)
+        bool enabled = gateway.Value.Enabled;
+        bool ordinaryGatewayAllowed = enabled && verification?.IsConfigured != true;
+        bool verificationListing = !enabled && verification?.AllowsListing(invocation.Name) == true;
+        if (!ordinaryGatewayAllowed && !verificationListing)
         {
             throw new GatewayException(GatewayError.GatewayDisabled);
         }
-        verification?.RequireListingOnly(invocation.Name);
         bool httpAvailable = invocation.TryGetHttpTransport(out HttpTransport? transport);
         if (!httpAvailable || transport is null || transport.Type != HttpTransportType.Streamable
             || !transport.Headers.TryGetValue("Authorization", out string? authorization)

@@ -45,7 +45,13 @@ public sealed class AgentGatewayOptions
     public void RequireCaller(CallerContext caller)
     {
         if (!Enabled) { throw new GatewayException(GatewayError.GatewayDisabled); }
-        if (!IsValid() || caller.WorkspaceKey != InternalWorkspaceKey || !caller.HasDispatchScope)
+        RequireAuthorizedCaller(caller);
+    }
+
+    internal void RequireAuthorizedCaller(CallerContext caller)
+    {
+        if (!IsValid() || !IdentifierRules.IsAlias(InternalWorkspaceKey)
+            || caller.WorkspaceKey != InternalWorkspaceKey || !caller.HasDispatchScope)
         { throw new GatewayException(GatewayError.Forbidden); }
     }
 }

@@ -17,11 +17,26 @@ public sealed class ListAgentsFlow(
     {
         AgentGatewayOptions options = settings.Value;
         options.RequireCaller(caller);
+        return await ReadAsync(caller, options, requireEmpty: false, cancellationToken);
+    }
+
+    public async Task<ListAgentsResult> VerifyEmptyRegistryAsync(CallerContext caller, CancellationToken cancellationToken)
+    {
+        AgentGatewayOptions options = settings.Value;
+        if (options.Enabled) { throw new GatewayException(GatewayError.GatewayDisabled); }
+        options.RequireAuthorizedCaller(caller);
+        return await ReadAsync(caller, options, requireEmpty: true, cancellationToken);
+    }
+
+    private async Task<ListAgentsResult> ReadAsync(CallerContext caller, AgentGatewayOptions options, bool requireEmpty,
+        CancellationToken cancellationToken)
+    {
         List<AgentDescriptor> agents = [];
         int scanned = 0;
         await foreach (AgentGrantDomain grant in grants.GetAsync(AgentGrant.PartitionFor(caller),
             forceLoad: true, cancellationToken: cancellationToken))
         {
+            if (requireEmpty) { throw new GatewayException(GatewayError.ConfigurationUnavailable); }
             if (++scanned > options.MaxRegistryEntries)
             { throw new GatewayException(GatewayError.RegistryLimitExceeded); }
             bool permitted = await grant.PermitsDispatchAsync(caller, clock.GetUtcNow(), cancellationToken);

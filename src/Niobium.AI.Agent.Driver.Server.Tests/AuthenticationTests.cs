@@ -147,6 +147,7 @@ public sealed class AuthenticationTests
         RsaSecurityKey key = new(rsa) { KeyId = "test-key" };
         GatewayAuthenticationOptions settings = Settings();
         GatewayFixture fixture = new();
+        fixture.Options.Enabled = false;
         RegistryClock clock = new();
         RegistryLogger logger = new();
         Dictionary<string, string?> fields = RegistryWindow();
@@ -174,6 +175,9 @@ public sealed class AuthenticationTests
         clock.Now = clock.Now.AddMinutes(6);
         var expired = await tools.ListAsync(Context(primaryBearer, "list_agents"), default);
         Assert.AreEqual("gateway_disabled", expired.StructuredContent!["error_code"]!.GetValue<string>());
+        fixture.Options.Enabled = true;
+        var conflicting = await tools.DispatchAsync(Context(primaryBearer), default);
+        Assert.AreEqual("gateway_disabled", conflicting.StructuredContent!["error_code"]!.GetValue<string>());
         CollectionAssert.AreEqual(new[]
         {
             "TEST registry caller verified 11111111111111111111111111111111 A",
@@ -187,6 +191,7 @@ public sealed class AuthenticationTests
     [DataRow("WEBSITE_SITE_NAME", "niobiumagents-func-prod")]
     [DataRow("WEBSITE_RESOURCE_GROUP", "rg-niobium-agents-prod")]
     [DataRow("TestRegistryCallerVerification:RunId", "")]
+    [DataRow("TestRegistryCallerVerification:OpensUtc", "2030-01-01T00:01:00Z")]
     [DataRow("TestRegistryCallerVerification:ExpiresUtc", "2030-01-01T00:16:00Z")]
     [DataRow("TestRegistryCallerVerification:PrimaryPrincipal", "invalid")]
     public void InvalidOrOutOfScopeRegistryWindowDeniesTools(string field, string value)
@@ -195,8 +200,22 @@ public sealed class AuthenticationTests
         fields[field] = value;
         TestRegistryCallerVerification verification = new(new ConfigurationBuilder().AddInMemoryCollection(fields).Build(),
             new RegistryClock(), new RegistryLogger());
-        GatewayException error = Assert.ThrowsExactly<GatewayException>(() => verification.RequireListingOnly("list_agents"));
-        Assert.AreEqual(GatewayError.GatewayDisabled, error.Code);
+        Assert.IsTrue(verification.IsConfigured);
+        Assert.IsFalse(verification.AllowsListing("list_agents"));
+    }
+
+    [TestMethod]
+    public async Task TestRegistryWindowRequiresAnEmptyCallerPartition()
+    {
+        GatewayFixture fixture = new();
+        await fixture.SeedAsync();
+        fixture.Options.Enabled = false;
+        var list = fixture.ListFlow();
+        GatewayException error = await Assert.ThrowsExactlyAsync<GatewayException>(() =>
+            list.VerifyEmptyRegistryAsync(fixture.Caller, default));
+        Assert.AreEqual(GatewayError.ConfigurationUnavailable, error.Code);
+        Assert.AreEqual(0, fixture.Registrations.Reads);
+        Assert.AreEqual(0, fixture.Provider.Calls.Count);
     }
 
     private static Dictionary<string, string?> RegistryWindow() => new()
@@ -204,6 +223,7 @@ public sealed class AuthenticationTests
         ["WEBSITE_SITE_NAME"] = "niobiumagents-func-test",
         ["WEBSITE_RESOURCE_GROUP"] = "rg-niobium-agents-test",
         ["TestRegistryCallerVerification:RunId"] = "11111111111111111111111111111111",
+        ["TestRegistryCallerVerification:OpensUtc"] = "2030-01-01T00:00:00Z",
         ["TestRegistryCallerVerification:ExpiresUtc"] = "2030-01-01T00:05:00Z",
         ["TestRegistryCallerVerification:PrimaryPrincipal"] = StableIdentity.Derive("primary"),
         ["TestRegistryCallerVerification:SecondaryPrincipal"] = StableIdentity.Derive("secondary")

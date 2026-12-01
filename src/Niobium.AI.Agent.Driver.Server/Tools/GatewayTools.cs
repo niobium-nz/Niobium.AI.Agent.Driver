@@ -20,8 +20,13 @@ public sealed class GatewayTools(ICallerContextAccessor callers, ListAgentsFlow 
         {
             CallerContext caller = await callers.GetAsync(context, budget.Token);
             if (context.Arguments is { Count: > 0 }) { throw new GatewayException(GatewayError.InvalidRequest); }
+            if (!settings.Value.Enabled && verification?.AllowsListing(context.Name) == true)
+            {
+                ListAgentsResult verified = await list.VerifyEmptyRegistryAsync(caller, budget.Token);
+                verification.RecordSuccessfulListing(caller);
+                return ToolResult(verified, false);
+            }
             ListAgentsResult result = await list.ExecuteAsync(caller, budget.Token);
-            verification?.RecordSuccessfulListing(caller);
             return ToolResult(result, false);
         }
         catch (GatewayException error) { return Error(error.Code); }
