@@ -12,6 +12,9 @@ param userAssignedManagedIdentityName string
 @description('App settings to project into the container app environment.')
 param appSettings array = []
 
+@description('Single TEST delegated scope to advertise through App Service OAuth discovery.')
+param testOAuthDiscoveryScope string = ''
+
 @description('Custom domain name bind to the container app.')
 param customDomainName string = ''
 
@@ -65,7 +68,10 @@ var allAppSettings = union(
       AZURE_FUNCTIONS_ENVIRONMENT: environmentName
       APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${sharedManagedIdentity.properties.clientId};Authorization=AAD'
       AzureFunctionsJobHost__logging__logLevel__default: 'Information'
-    }
+    },
+    environmentName == 'test' && !empty(testOAuthDiscoveryScope) ? {
+      WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES: testOAuthDiscoveryScope
+    } : {}
 )
 
 module logAnalytics 'br/public:avm/res/operational-insights/workspace:0.15.1' = {

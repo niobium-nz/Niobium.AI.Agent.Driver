@@ -24,6 +24,31 @@ if ($content -match '(?m)^\s*param\s+appSettings\s*=') {
 	throw "Bicep parameters file '$OutputPath' already defines 'appSettings' outside the generated block."
 }
 
+# The reviewed configuration workflow records this public scope only after it passes live verification.
+$testOAuthScope = ''
+if ($env:AZURE_ENV_NAME -ceq 'test' -and $env:AZURE_RESOURCE_GROUP -ceq 'rg-niobium-agents-test') {
+	$testVault = 'niobiumagents-kv-test'
+	$vault = & az keyvault list --resource-group $env:AZURE_RESOURCE_GROUP --query "[?name=='$testVault'].name | [0]" --output tsv --only-show-errors 2>$null
+	if ($LASTEXITCODE -ne 0 -or ($vault -and $vault -cne $testVault)) {
+		throw 'Could not resolve the Driver TEST provisioning vault.'
+	}
+	if ($vault) {
+		$scopeResult = & az keyvault secret show --vault-name $testVault --name 'oauth-prm-discovery-scope' --query value --output tsv --only-show-errors 2>&1
+		$scopeText = $scopeResult -join "`n"
+		if ($LASTEXITCODE -ne 0) {
+			if ($scopeText -notmatch '(?m)(^ERROR: \(SecretNotFound\)|^Code: SecretNotFound\s*$)') {
+				throw 'Could not read the approved TEST OAuth discovery setting.'
+			}
+		} elseif ($scopeText -cne 'disabled') {
+			if ($scopeText -cnotmatch '\A(?:api|https)://[A-Za-z0-9][A-Za-z0-9._~:/%+-]{0,2047}/AgentGateway\.Dispatch\z' -or
+				$content -match '(?m)^\s*param\s+testOAuthDiscoveryScope\s*=') {
+				throw 'The TEST OAuth discovery input is invalid or already defined.'
+			}
+			$testOAuthScope = $scopeText
+		}
+	}
+}
+
 $environmentVariables = Get-ChildItem Env: |
 	Where-Object { $_.Name.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) } |
 	Where-Object { -not [string]::IsNullOrWhiteSpace($_.Name.Substring($prefix.Length)) } |
@@ -52,6 +77,9 @@ foreach ($environmentVariable in $environmentVariables) {
 }
 
 $lines.Add(']')
+if ($testOAuthScope) {
+	$lines.Add("param testOAuthDiscoveryScope = '$testOAuthScope'")
+}
 $lines.Add($generatedBlockEnd)
 
 $trimmedContent = $content.TrimEnd("`r", "`n")

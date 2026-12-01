@@ -22,20 +22,26 @@ GROUP = "rg-niobium-agents-test"
 APP = "niobiumagents-func-test"
 VAULT = "niobiumagents-kv-test"
 SETTING = "WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES"
+PROVISIONED_SCOPE = "oauth-prm-discovery-scope"
 
 
 class ScopeConfigurationError(RuntimeError):
     """Report fixed error categories without Azure response details."""
 
 
-def azure(operation, *args, timeout=45):
+def azure(operation, *args, timeout=45, missing_secret_ok=False):
     environment = {key: value for key, value in os.environ.items()
                    if key not in {"AZURE_CONFIG_DIR", "READONLY_API_ACCESS_TOKEN"}}
     try:
-        return subprocess.check_output(["az", *args, "--only-show-errors"], env=environment,
-                                       stderr=subprocess.DEVNULL, text=True, timeout=timeout)
+        result = subprocess.run(["az", *args, "--only-show-errors"], env=environment,
+                                capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         raise ScopeConfigurationError(f"Azure could not {operation}.") from None
+    if result.returncode != 0:
+        if missing_secret_ok and re.search(r"(?m)(^ERROR: \(SecretNotFound\)|^Code: SecretNotFound\s*$)", result.stderr):
+            return "null"
+        raise ScopeConfigurationError(f"Azure could not {operation}.")
+    return result.stdout
 
 
 def read_scope_setting():
@@ -53,22 +59,33 @@ def read_scope_setting():
     return values[0]
 
 
-def save_rollback(previous, backup_name):
+def verify_vault():
     vault = azure("verify the TEST vault", "keyvault", "show", "--resource-group", GROUP,
                   "--name", VAULT, "--query", "name", "--output", "tsv").strip()
     if vault != VAULT:
         raise ScopeConfigurationError("The TEST rollback vault could not be verified.")
-    snapshot = json.dumps({"setting": SETTING, "previous": previous})
+
+
+def read_vault_value(name, *, missing_secret_ok=False):
+    stored = azure("read the approved TEST vault entry", "keyvault", "secret", "show",
+                   "--vault-name", VAULT, "--name", name, "--query", "value", "--output", "json",
+                   missing_secret_ok=missing_secret_ok)
+    return json.loads(stored)
+
+
+def write_vault_value(name, value, content_type):
+    write_error = None
     with NamedTemporaryFile(mode="w", encoding="utf-8") as file:
-        file.write(snapshot)
+        file.write(value)
         file.flush()
-        azure("preserve the private rollback value", "keyvault", "secret", "set",
-              "--vault-name", VAULT, "--name", backup_name, "--file", file.name,
-              "--content-type", "application/json", "--output", "none")
-    stored = azure("confirm the private rollback value", "keyvault", "secret", "show",
-                   "--vault-name", VAULT, "--name", backup_name, "--query", "value", "--output", "json")
-    if json.loads(stored) != snapshot:
-        raise ScopeConfigurationError("The private TEST rollback value could not be confirmed.")
+        try:
+            azure("write the approved TEST vault entry", "keyvault", "secret", "set",
+                  "--vault-name", VAULT, "--name", name, "--file", file.name,
+                  "--content-type", content_type, "--output", "none")
+        except ScopeConfigurationError as error:
+            write_error = error
+    if read_vault_value(name) != value:
+        raise write_error or ScopeConfigurationError("The private TEST vault entry could not be confirmed.")
 
 
 def write_scope_setting(value):
@@ -93,7 +110,11 @@ def write_scope_setting(value):
 
 def verify_protected_test(origin, expected_commit, bearer):
     verifier = runpy.run_path(str(Path(__file__).with_name("read-only-deployment.py")))
-    if not verifier["check"](origin, expected_commit, wait_seconds=120, access_token=bearer):
+    try:
+        passed = verifier["check"](origin, expected_commit, wait_seconds=120, access_token=bearer)
+    except (HTTPException, RecursionError):
+        raise ScopeConfigurationError("The protected TEST health response was interrupted or invalid.") from None
+    if not passed:
         raise ScopeConfigurationError("Protected TEST health did not pass on the exact reviewed deployment.")
     if not verifier["check_test_execution_settings"](os.environ)["passed"]:
         raise ScopeConfigurationError("The TEST execution settings did not match the disabled baseline.")
@@ -121,7 +142,7 @@ def metadata_matches(client, origin, expected_scope, expected_issuer):
         return False
     scopes = metadata.get("scopes_supported")
     issuers = metadata.get("authorization_servers")
-    return isinstance(scopes, list) and expected_scope in scopes and isinstance(issuers, list) and expected_issuer in issuers
+    return scopes == [expected_scope] and isinstance(issuers, list) and expected_issuer in issuers
 
 
 def verify_discovery(origin, expected_scope, expected_issuer):
@@ -137,15 +158,9 @@ def verify_discovery(origin, expected_scope, expected_issuer):
     raise ScopeConfigurationError("The TEST OAuth challenge or advertised scope did not match the approved resource.")
 
 
-def configure_scope(origin, expected_commit, bearer, desired, issuer, backup_name):
-    verify_protected_test(origin, expected_commit, bearer)
-    previous = read_scope_setting()
-    if previous == desired:
-        verify_discovery(origin, desired, issuer)
-        print("TEST discovery scope already matches and passed live verification.")
-        return
-
-    save_rollback(previous, backup_name)
+def update_scope(origin, expected_commit, bearer, previous, desired, issuer, backup_name):
+    snapshot = json.dumps({"setting": SETTING, "previous": previous})
+    write_vault_value(backup_name, snapshot, "application/json")
     print(f"TEST Key Vault rollback reference {backup_name}", flush=True)
     if read_scope_setting() != previous:
         raise ScopeConfigurationError("The TEST discovery setting changed before the approved write.")
@@ -164,7 +179,25 @@ def configure_scope(origin, expected_commit, bearer, desired, issuer, backup_nam
         except (ScopeConfigurationError, KeyError, ValueError, OSError):
             raise ScopeConfigurationError(f"TEST scope verification failed. Review rollback reference {backup_name}.") from None
         raise ScopeConfigurationError("TEST scope verification failed and the prior setting was restored.") from None
+
+
+def configure_scope(origin, expected_commit, bearer, desired, issuer, backup_name):
+    verify_protected_test(origin, expected_commit, bearer)
+    verify_vault()
+    before_provisioning = read_vault_value(PROVISIONED_SCOPE, missing_secret_ok=True)
+    if before_provisioning not in (None, "disabled", desired):
+        raise ScopeConfigurationError("An existing TEST provisioning scope requires operator reconciliation.")
+    previous = read_scope_setting()
+    if previous == desired:
+        verify_discovery(origin, desired, issuer)
+    else:
+        update_scope(origin, expected_commit, bearer, previous, desired, issuer, backup_name)
     print(f"TEST discovery scope, protected health and disabled execution settings verified on {expected_commit}.")
+    if read_vault_value(PROVISIONED_SCOPE, missing_secret_ok=True) != before_provisioning:
+        raise ScopeConfigurationError("The TEST provisioning scope changed during verification.")
+    if before_provisioning != desired:
+        write_vault_value(PROVISIONED_SCOPE, desired, "text/plain")
+    print("Verified TEST scope recorded for subsequent Bicep provisioning.")
 
 
 def main():
@@ -180,9 +213,8 @@ def main():
         raise ScopeConfigurationError("The TEST origin or exact deployed commit is invalid.")
     resource_uri = os.environ["TEST_HEALTH_RESOURCE_URI"].rstrip("/")
     resource = urlsplit(resource_uri)
-    if (resource.scheme not in {"api", "https"} or not resource.hostname or resource.username is not None
-            or resource.password is not None or any(separator in resource_uri for separator in ",\\?#")
-            or not re.fullmatch(r"[!-~]{1,2048}", resource_uri)):
+    if (not resource.hostname
+            or not re.fullmatch(r"(?:api|https)://[A-Za-z0-9][A-Za-z0-9._~:/%+-]{0,2047}", resource_uri)):
         raise ScopeConfigurationError("The approved TEST resource URI is invalid.")
     issuer = f"https://login.microsoftonline.com/{UUID(os.environ['TEST_HEALTH_TENANT_ID'])}/v2.0"
     run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]

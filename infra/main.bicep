@@ -13,6 +13,9 @@ param appShortName string
 @description('Settings for the Driver Function App.')
 param appSettings array = []
 
+@description('Approved TEST OAuth discovery scope. Empty until the TEST scope is configured.')
+param testOAuthDiscoveryScope string = ''
+
 @description('Generic application table list. Default parameters provision only Stage 1 configuration; tracked storage is a separate opt-in.')
 param tableNames array = []
 
@@ -89,6 +92,7 @@ module app 'function-app.bicep' = {
     userAssignedManagedIdentityName: sharedManagedIdentity.outputs.name
     environmentName: environmentName
     appSettings: concat(appSettings, dataSettings)
+    testOAuthDiscoveryScope: testOAuthDiscoveryScope
     userIdentityPrincipalId: userIdentityPrincipalId
     isInteractiveDeployer: isInteractiveDeployer
   }
