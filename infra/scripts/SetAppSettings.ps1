@@ -24,8 +24,22 @@ if ($content -match '(?m)^\s*param\s+appSettings\s*=') {
 	throw "Bicep parameters file '$OutputPath' already defines 'appSettings' outside the generated block."
 }
 
-# The reviewed configuration workflow records this public scope only after it passes live verification.
+function Read-TestProvisioningValue([string]$VaultName, [string]$SecretName) {
+	$result = & az keyvault secret show --vault-name $VaultName --name $SecretName --query value --output tsv --only-show-errors 2>&1
+	$value = $result -join "`n"
+	if ($LASTEXITCODE -eq 0) {
+		return $value
+	}
+	if ($value -match '(?m)(^ERROR: \(SecretNotFound\)|^Code: SecretNotFound\s*$)') {
+		return $null
+	}
+	throw "Could not read the approved TEST provisioning setting '$SecretName'."
+}
+
+# Read the reviewed values from TEST Key Vault so a later feature deployment can restore them.
+# The running app may be absent or its settings may have drifted.
 $testOAuthScope = ''
+$testCallerSettings = [ordered]@{}
 if ($env:AZURE_ENV_NAME -ceq 'test' -and $env:AZURE_RESOURCE_GROUP -ceq 'rg-niobium-agents-test') {
 	$testVault = 'niobiumagents-kv-test'
 	$vault = & az keyvault list --resource-group $env:AZURE_RESOURCE_GROUP --query "[?name=='$testVault'].name | [0]" --output tsv --only-show-errors 2>$null
@@ -33,18 +47,46 @@ if ($env:AZURE_ENV_NAME -ceq 'test' -and $env:AZURE_RESOURCE_GROUP -ceq 'rg-niob
 		throw 'Could not resolve the Driver TEST provisioning vault.'
 	}
 	if ($vault) {
-		$scopeResult = & az keyvault secret show --vault-name $testVault --name 'oauth-prm-discovery-scope' --query value --output tsv --only-show-errors 2>&1
-		$scopeText = $scopeResult -join "`n"
-		if ($LASTEXITCODE -ne 0) {
-			if ($scopeText -notmatch '(?m)(^ERROR: \(SecretNotFound\)|^Code: SecretNotFound\s*$)') {
-				throw 'Could not read the approved TEST OAuth discovery setting.'
-			}
-		} elseif ($scopeText -cne 'disabled') {
+		$scopeText = Read-TestProvisioningValue $testVault 'oauth-prm-discovery-scope'
+		if ($null -ne $scopeText -and $scopeText -cne 'disabled') {
 			if ($scopeText -cnotmatch '\A(?:api|https)://[A-Za-z0-9][A-Za-z0-9._~:/%+-]{0,2047}/AgentGateway\.Dispatch\z' -or
 				$content -match '(?m)^\s*param\s+testOAuthDiscoveryScope\s*=') {
 				throw 'The TEST OAuth discovery input is invalid or already defined.'
 			}
 			$testOAuthScope = $scopeText
+		}
+
+		$callerText = Read-TestProvisioningValue $testVault 'gateway-caller-configuration'
+		if ($null -ne $callerText -and $callerText -cne 'disabled') {
+			try {
+				$caller = ConvertFrom-Json -InputObject $callerText -AsHashtable -NoEnumerate -ErrorAction Stop
+			} catch {
+				throw 'The approved TEST caller configuration is not valid JSON.'
+			}
+			$guidPattern = '\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z'
+			$aliasPattern = '\A[a-z0-9][a-z0-9-]{0,63}\z'
+			if ($caller -isnot [System.Collections.IDictionary] -or $caller.Count -ne 5 -or
+				$caller.tenantId -isnot [string] -or $caller.tenantId -notmatch $guidPattern -or
+				$caller.audience -isnot [string] -or $caller.audience -notmatch $guidPattern -or
+				$caller.allowedClientId -isnot [string] -or $caller.allowedClientId -notmatch $guidPattern -or
+				$caller.workspaceKey -isnot [string] -or $caller.workspaceKey -cnotmatch $aliasPattern -or
+				$caller.credentialAlias -isnot [string] -or $caller.credentialAlias -cnotmatch $aliasPattern) {
+				throw 'The approved TEST caller configuration must contain three GUIDs and two valid aliases.'
+			}
+			if ($caller.tenantId -ine $env:AZURE_TENANT_ID -or
+				$testOAuthScope -ine "api://$($caller.audience)/AgentGateway.Dispatch") {
+				throw 'The approved TEST caller configuration does not match the deployment tenant and discovery scope.'
+			}
+
+			$testCallerSettings = [ordered]@{
+				GatewayAuthenticationOptions__TenantId = $caller.tenantId.ToLowerInvariant()
+				GatewayAuthenticationOptions__Audience = $caller.audience.ToLowerInvariant()
+				GatewayAuthenticationOptions__AllowedClientIds__0 = $caller.allowedClientId.ToLowerInvariant()
+				GatewayAuthenticationOptions__RequiredScope = 'AgentGateway.Dispatch'
+				AgentGatewayOptions__InternalWorkspaceKey = $caller.workspaceKey
+				# The existing Bicep projection builds the reference. The token stays in the vault.
+				"KV_AgentGatewayOptions__CredentialAliases__$($caller.credentialAlias)" = ''
+			}
 		}
 	}
 }
@@ -59,6 +101,13 @@ $lines.Add($generatedBlockStart)
 $lines.Add('param appSettings = [')
 
 foreach ($environmentVariable in $environmentVariables) {
+	$runtimeSettingName = $environmentVariable.Name.Substring($prefix.Length) -ireplace '^KV_', ''
+	if ($testCallerSettings.Count -gt 0 -and (
+		$testCallerSettings.Contains($runtimeSettingName) -or
+		$runtimeSettingName -ilike 'GatewayAuthenticationOptions__AllowedClientIds__*' -or
+		$runtimeSettingName -ilike 'AgentGatewayOptions__CredentialAliases__*')) {
+		throw 'A runner input conflicts with the approved TEST caller configuration.'
+	}
 	$settingName = $environmentVariable.Name.Substring($prefix.Length).Replace('\', '\\').Replace("'", "\'")
 	$environmentVariableName = $environmentVariable.Name.Replace('\', '\\').Replace("'", "\'")
 
@@ -76,6 +125,13 @@ foreach ($environmentVariable in $environmentVariables) {
 	$lines.Add('  }')
 }
 
+foreach ($setting in $testCallerSettings.GetEnumerator()) {
+	$lines.Add('  {')
+	$lines.Add("    name: '$($setting.Key)'")
+	$lines.Add("    value: '$($setting.Value)'")
+	$lines.Add('  }')
+}
+
 $lines.Add(']')
 if ($testOAuthScope) {
 	$lines.Add("param testOAuthDiscoveryScope = '$testOAuthScope'")
@@ -86,4 +142,4 @@ $trimmedContent = $content.TrimEnd("`r", "`n")
 $updatedContent = "$trimmedContent`r`n`r`n$($lines -join "`r`n")`r`n"
 [System.IO.File]::WriteAllText((Convert-Path -LiteralPath $OutputPath), $updatedContent, [System.Text.UTF8Encoding]::new($false))
 
-Write-Host "Updated Bicep parameters at '$OutputPath' with $($environmentVariables.Count) generated app setting reference(s)."
+Write-Host "Updated Bicep parameters at '$OutputPath' with $($environmentVariables.Count + $testCallerSettings.Count) generated app setting reference(s)."

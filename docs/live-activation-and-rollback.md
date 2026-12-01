@@ -35,6 +35,14 @@ The reviewed configuration workflow uses the TEST deployment lock. It verifies p
 2. For operator recovery, coordinate a TEST window and check the current deployed commit and setting. Have an authorized vault operator read the snapshot privately and set `oauth-prm-discovery-scope` to `disabled` to pause Bicep projection. Restore the exact `previous` value on the TEST app. A JSON `null` means remove only the discovery scope setting. An empty string means restore the setting with an empty value. Record the reference without recording the setting value.
 3. Verify protected exact-commit health, anonymous denial and all seven disabled execution settings again after the app settles. Inspect the OAuth challenge separately. Restoring an earlier discovery value can also restore its earlier behavior. Record whether health and flags recovered and whether interactive OAuth still needs acceptance.
 
+## TEST caller settings and existing vault reference
+
+The TEST operator can stage the issued workspace credential without sending its value through GitHub Actions. Record the reviewed caller settings as JSON in `gateway-caller-configuration` in `niobiumagents-kv-test`. The five fields are `tenantId`, `audience`, `allowedClientId`, `workspaceKey`, and `credentialAlias`. Use the verified TEST tenant and v2 API audience, the single approved delegated OAuth client, the internal workspace key, and the alias of the secret already in TEST Key Vault. The approved discovery scope must be `api://<audience>/AgentGateway.Dispatch` for this configuration.
+
+The provisioning hook emits those five caller settings and a versionless reference to the existing credential secret for `rg-niobium-agents-test`. Verify the resulting caller settings and the Key Vault reference resolution status from Azure. Check protected exact-commit health, anonymous denial, and all seven disabled execution controls after deployment. The global flag stays off during this staging step. Use a separately approved registry-only window for the live caller checks.
+
+Record the prior caller settings and vault configuration version before staging. For rollback from the protected baseline, restore the prior vault configuration or write `disabled` if none existed. Deploy the reviewed TEST build again and verify the prior caller settings and reference state along with the disabled baseline. Retain the workspace credential for any already approved use and follow graceful rollback if the environment has issued jobs.
+
 ## Verification
 
 Use the isolated `AgentJobMaintenanceTests`, `AgentJobSecurityTests`, `AgentFollowUpTests` and real Table adapter tests for claims, retained state, result and callback access, retention and route revocation. Record this separately from actual TEST setting restoration, worker state and outstanding work in the [evidence record](live-acceptance-evidence.md).

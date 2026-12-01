@@ -1,4 +1,5 @@
 """Exercise the generic deployment hooks with synthetic runner settings and no cloud calls."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -8,17 +9,41 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_SCOPE = "api://synthetic-resource/AgentGateway.Dispatch"
+TEST_TENANT = "11111111-1111-1111-1111-111111111111"
+TEST_CALLER = {
+    "tenantId": TEST_TENANT,
+    "audience": "22222222-2222-2222-2222-222222222222",
+    "allowedClientId": "33333333-3333-3333-3333-333333333333",
+    "workspaceKey": "synthetic-test",
+    "credentialAlias": "synthetic-credential",
+}
+TEST_CALLER_SCOPE = f"api://{TEST_CALLER['audience']}/AgentGateway.Dispatch"
 FAKE_SCOPE_CLI = r"""
 function global:az {
     $global:LASTEXITCODE = 0
     Add-Content -LiteralPath $env:FAKE_AZ_LOG -Value ($args -join ' ')
     if ($args[1] -eq 'list') {
         Write-Output 'niobiumagents-kv-test'
-    } elseif ($env:FAKE_AZ_ERROR) {
-        $global:LASTEXITCODE = 1
-        Write-Output "ERROR: ($env:FAKE_AZ_ERROR) synthetic failure"
     } else {
-        Write-Output $env:FAKE_AZ_SCOPE
+        switch ($args[6]) {
+            'oauth-prm-discovery-scope' {
+                if ($env:FAKE_AZ_ERROR) {
+                    $global:LASTEXITCODE = 1
+                    Write-Output "ERROR: ($env:FAKE_AZ_ERROR) synthetic failure"
+                } else {
+                    Write-Output $env:FAKE_AZ_SCOPE
+                }
+            }
+            'gateway-caller-configuration' {
+                if ($env:FAKE_AZ_CALLER) {
+                    Write-Output $env:FAKE_AZ_CALLER
+                } else {
+                    $global:LASTEXITCODE = 1
+                    Write-Output "ERROR: (SecretNotFound) synthetic caller configuration missing"
+                }
+            }
+            default { throw 'Unexpected Key Vault value requested' }
+        }
     }
 }
 & $env:HOOK_SCRIPT -OutputPath $env:PARAMETER_FILE
@@ -98,7 +123,8 @@ class AppSettingsTests(unittest.TestCase):
             self.assertEqual(path.read_text(), original)
             self.assertFalse(Path(str(path) + ".backup").exists())
 
-    def generate_with_scope_vault(self, *, target="test", scope=TEST_SCOPE, error=""):
+    def generate_with_scope_vault(self, *, target="test", scope=TEST_SCOPE, error="",
+                                  caller="", tenant=TEST_TENANT, resource_group=None, runner_settings=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             parameters = root / "main.bicepparam"
@@ -108,10 +134,13 @@ class AppSettingsTests(unittest.TestCase):
             log = root / "azure.txt"
             environment = {name: value for name, value in os.environ.items()
                            if not name.upper().startswith("APPSETTING_")}
-            environment.update({"AZURE_ENV_NAME": target, "AZURE_RESOURCE_GROUP": f"rg-niobium-agents-{target}",
+            environment.update({"AZURE_ENV_NAME": target,
+                                "AZURE_RESOURCE_GROUP": resource_group or f"rg-niobium-agents-{target}",
+                                "AZURE_TENANT_ID": tenant,
                                 "HOOK_SCRIPT": str(ROOT / "infra/scripts/SetAppSettings.ps1"),
                                 "PARAMETER_FILE": str(parameters), "FAKE_AZ_LOG": str(log),
-                                "FAKE_AZ_SCOPE": scope, "FAKE_AZ_ERROR": error})
+                                "FAKE_AZ_SCOPE": scope, "FAKE_AZ_ERROR": error, "FAKE_AZ_CALLER": caller})
+            environment.update(runner_settings or {})
             result = subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(wrapper)],
                                     env=environment, text=True, capture_output=True)
             return result, parameters.read_text(), log.read_text().splitlines() if log.exists() else []
@@ -122,8 +151,9 @@ class AppSettingsTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn(f"param testOAuthDiscoveryScope = '{TEST_SCOPE}'", parameters)
         self.assertNotIn(TEST_SCOPE, result.stdout + result.stderr)
-        self.assertEqual(2, len(calls))
+        self.assertEqual(3, len(calls))
         self.assertIn("keyvault secret show --vault-name niobiumagents-kv-test --name oauth-prm-discovery-scope", calls[1])
+        self.assertNotIn("GatewayAuthenticationOptions", parameters)
 
     def test_production_skips_test_scope_and_unconfigured_test_emits_no_scope(self):
         for settings in ({"target": "prod"}, {"scope": "disabled"}, {"error": "SecretNotFound"}):
@@ -141,6 +171,62 @@ class AppSettingsTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertEqual("using 'main.bicep'\n", parameters)
         self.assertNotIn("synthetic failure", result.stderr)
+
+    def test_test_caller_projects_only_the_expected_settings_and_existing_secret_reference(self):
+        result, parameters, calls = self.generate_with_scope_vault(
+            scope=TEST_CALLER_SCOPE, caller=json.dumps(TEST_CALLER)
+        )
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        expected_settings = {
+            "GatewayAuthenticationOptions__TenantId": TEST_TENANT,
+            "GatewayAuthenticationOptions__Audience": TEST_CALLER["audience"],
+            "GatewayAuthenticationOptions__AllowedClientIds__0": TEST_CALLER["allowedClientId"],
+            "GatewayAuthenticationOptions__RequiredScope": "AgentGateway.Dispatch",
+            "AgentGatewayOptions__InternalWorkspaceKey": TEST_CALLER["workspaceKey"],
+            "KV_AgentGatewayOptions__CredentialAliases__synthetic-credential": "",
+        }
+        self.assertEqual(len(expected_settings), parameters.count("    name: "))
+        for name, value in expected_settings.items():
+            self.assertIn(f"name: '{name}'\n    value: '{value}'", parameters)
+        self.assertIn("keyvault secret show --vault-name niobiumagents-kv-test --name gateway-caller-configuration", calls[2])
+        self.assertEqual(3, len(calls))
+        self.assertNotIn("synthetic-credential", "\n".join(calls))
+        self.assertNotIn(TEST_CALLER["allowedClientId"], result.stdout + result.stderr)
+
+    def test_test_caller_does_not_project_to_production_other_groups_or_disabled_configuration(self):
+        cases = (
+            {"target": "prod", "caller": json.dumps(TEST_CALLER)},
+            {"resource_group": "other-test-resource-group", "caller": json.dumps(TEST_CALLER)},
+            {"caller": "disabled"},
+        )
+        for settings in cases:
+            with self.subTest(settings=settings):
+                result, parameters, calls = self.generate_with_scope_vault(scope=TEST_CALLER_SCOPE, **settings)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertNotIn("GatewayAuthenticationOptions", parameters)
+                self.assertNotIn("CredentialAliases", parameters)
+                if "target" in settings or "resource_group" in settings:
+                    self.assertEqual([], calls)
+
+    def test_invalid_or_conflicting_caller_input_leaves_parameters_unchanged(self):
+        caller = json.dumps(TEST_CALLER)
+        cases = (
+            {"caller": "unparseable-sensitive-placeholder"},
+            {"caller": json.dumps(TEST_CALLER | {"credentialAlias": "unsafe'value"})},
+            {"caller": caller, "tenant": TEST_CALLER["audience"]},
+            {"caller": caller, "scope": TEST_SCOPE},
+            {"caller": caller, "scope": "disabled"},
+            {"caller": caller, "runner_settings": {"APPSETTING_GatewayAuthenticationOptions__Audience": "other"}},
+            {"caller": caller, "runner_settings": {"APPSETTING_GatewayAuthenticationOptions__AllowedClientIds__1": "other"}},
+            {"caller": caller, "runner_settings": {"APPSETTING_KV_AgentGatewayOptions__CredentialAliases__other": "other"}},
+        )
+        for settings in cases:
+            with self.subTest(settings=settings):
+                result, parameters, _ = self.generate_with_scope_vault(**({"scope": TEST_CALLER_SCOPE} | settings))
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("using 'main.bicep'\n", parameters)
+                self.assertNotIn("unparseable-sensitive-placeholder", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
