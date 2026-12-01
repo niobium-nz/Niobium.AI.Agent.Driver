@@ -175,6 +175,9 @@ public sealed class AuthenticationTests
         clock.Now = clock.Now.AddMinutes(6);
         var expired = await tools.ListAsync(Context(primaryBearer, "list_agents"), default);
         Assert.AreEqual("gateway_disabled", expired.StructuredContent!["error_code"]!.GetValue<string>());
+        GatewayException expiredReceipt = Assert.ThrowsExactly<GatewayException>(() =>
+            verification.RecordSuccessfulListing(fixture.Caller));
+        Assert.AreEqual(GatewayError.GatewayDisabled, expiredReceipt.Code);
         fixture.Options.Enabled = true;
         var conflicting = await tools.DispatchAsync(Context(primaryBearer), default);
         Assert.AreEqual("gateway_disabled", conflicting.StructuredContent!["error_code"]!.GetValue<string>());

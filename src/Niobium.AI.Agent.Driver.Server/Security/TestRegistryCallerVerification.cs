@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Niobium.AI.Agent.Driver.Contracts;
 using Niobium.AI.Agent.Driver.Core;
 using Niobium.AI.Agent.Driver.Core.Entities;
 
@@ -17,7 +18,7 @@ public sealed class TestRegistryCallerVerification(IConfiguration configuration,
 
     public void RecordSuccessfulListing(CallerContext caller)
     {
-        if (!TryGetWindow(out Guid runId)) { return; }
+        if (!TryGetWindow(out Guid runId)) { throw new GatewayException(GatewayError.GatewayDisabled); }
 
         string label = caller.PrincipalKey == settings["PrimaryPrincipal"] ? "A"
             : caller.PrincipalKey == settings["SecondaryPrincipal"] ? "B" : "unmatched";
