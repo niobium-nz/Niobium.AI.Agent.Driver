@@ -50,7 +50,8 @@ jobs:
               return;
             }
             const { data: status } = await github.rest.repos.getCombinedStatusForRef({ ...context.repo, ref: pr.head.sha });
-            if (!status.statuses.some(check => check.context === 'Test deployment verified' && check.state === 'success')) {
+            const latestDeployment = status.statuses.find(check => check.context === 'Test deployment verified');
+            if (latestDeployment?.state !== 'success') {
               core.setFailed('The reviewed TEST commit has no successful deployment verification.');
               return;
             }

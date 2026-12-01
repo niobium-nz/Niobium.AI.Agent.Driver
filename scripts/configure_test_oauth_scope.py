@@ -158,27 +158,45 @@ def verify_discovery(origin, expected_scope, expected_issuer):
     raise ScopeConfigurationError("The TEST OAuth challenge or advertised scope did not match the approved resource.")
 
 
-def update_scope(origin, expected_commit, bearer, previous, desired, issuer, backup_name):
+def persist_scope(previous, desired):
+    current = read_vault_value(PROVISIONED_SCOPE, missing_secret_ok=True)
+    if current == desired:
+        return
+    if current != previous:
+        raise ScopeConfigurationError("The TEST provisioning scope changed during verification.")
+    write_vault_value(PROVISIONED_SCOPE, desired, "text/plain")
+
+
+def update_scope(origin, expected_commit, bearer, previous, desired, issuer, backup_name, previous_provisioning):
     snapshot = json.dumps({"setting": SETTING, "previous": previous})
     write_vault_value(backup_name, snapshot, "application/json")
     print(f"TEST Key Vault rollback reference {backup_name}", flush=True)
     if read_scope_setting() != previous:
         raise ScopeConfigurationError("The TEST discovery setting changed before the approved write.")
+    discovery_verified = False
     try:
         write_scope_setting(desired)
         verify_protected_test(origin, expected_commit, bearer)
         verify_discovery(origin, desired, issuer)
+        discovery_verified = True
+        persist_scope(previous_provisioning, desired)
     except (ScopeConfigurationError, KeyError, ValueError, OSError):
         try:
             current = read_scope_setting()
+            if discovery_verified:
+                provisioned = read_vault_value(PROVISIONED_SCOPE, missing_secret_ok=True)
+                if provisioned == desired and current == desired:
+                    return
+                if provisioned != previous_provisioning:
+                    raise ScopeConfigurationError("The TEST provisioning scope changed during rollback.")
             if current == desired:
                 write_scope_setting(previous)
             elif current != previous:
                 raise ScopeConfigurationError("The TEST discovery setting changed during rollback.")
             verify_protected_test(origin, expected_commit, bearer)
         except (ScopeConfigurationError, KeyError, ValueError, OSError):
-            raise ScopeConfigurationError(f"TEST scope verification failed. Review rollback reference {backup_name}.") from None
-        raise ScopeConfigurationError("TEST scope verification failed and the prior setting was restored.") from None
+            raise ScopeConfigurationError(f"TEST scope or provisioning failed. Review rollback reference {backup_name}.") from None
+        raise ScopeConfigurationError("TEST scope or provisioning failed and the prior setting was restored.") from None
 
 
 def configure_scope(origin, expected_commit, bearer, desired, issuer, backup_name):
@@ -190,13 +208,10 @@ def configure_scope(origin, expected_commit, bearer, desired, issuer, backup_nam
     previous = read_scope_setting()
     if previous == desired:
         verify_discovery(origin, desired, issuer)
+        persist_scope(before_provisioning, desired)
     else:
-        update_scope(origin, expected_commit, bearer, previous, desired, issuer, backup_name)
+        update_scope(origin, expected_commit, bearer, previous, desired, issuer, backup_name, before_provisioning)
     print(f"TEST discovery scope, protected health and disabled execution settings verified on {expected_commit}.")
-    if read_vault_value(PROVISIONED_SCOPE, missing_secret_ok=True) != before_provisioning:
-        raise ScopeConfigurationError("The TEST provisioning scope changed during verification.")
-    if before_provisioning != desired:
-        write_vault_value(PROVISIONED_SCOPE, desired, "text/plain")
     print("Verified TEST scope recorded for subsequent Bicep provisioning.")
 
 

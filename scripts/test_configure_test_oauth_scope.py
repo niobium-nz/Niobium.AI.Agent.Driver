@@ -138,6 +138,28 @@ class TestDiscoveryScope(unittest.TestCase):
 
         self.assertEqual([call(DESIRED), call(None)], write.call_args_list)
 
+    def test_failed_provisioning_write_restores_prior_setting(self):
+        with (patch.object(scope, "verify_protected_test") as health, patch.object(scope, "verify_discovery"),
+              patch.object(scope, "read_scope_setting", side_effect=["prior", DESIRED]),
+              patch.object(scope, "read_vault_value", return_value=None),
+              patch.object(scope, "write_vault_value", side_effect=[None, scope.ScopeConfigurationError("vault")]),
+              patch.object(scope, "write_scope_setting") as write):
+            with self.assertRaisesRegex(scope.ScopeConfigurationError, "provisioning failed and the prior setting was restored"):
+                self.update("prior")
+
+        self.assertEqual([call(DESIRED), call("prior")], write.call_args_list)
+        self.assertEqual(2, health.call_count)
+
+    def test_reconciliation_accepts_an_already_committed_provisioning_write(self):
+        with (patch.object(scope, "verify_protected_test"), patch.object(scope, "verify_discovery"),
+              patch.object(scope, "read_scope_setting", side_effect=["prior", DESIRED]),
+              patch.object(scope, "read_vault_value", side_effect=[None, DESIRED]),
+              patch.object(scope, "write_vault_value", side_effect=[None, scope.ScopeConfigurationError("vault")]),
+              patch.object(scope, "write_scope_setting") as write):
+            self.update("prior")
+
+        write.assert_called_once_with(DESIRED)
+
     def test_write_reports_success_if_azure_committed_before_error(self):
         with (patch.object(scope, "azure", side_effect=scope.ScopeConfigurationError("update reporting failed")),
               patch.object(scope, "read_scope_setting", return_value=DESIRED)):
@@ -161,7 +183,7 @@ class TestDiscoveryScope(unittest.TestCase):
     @staticmethod
     def update(previous):
         with redirect_stdout(StringIO()):
-            scope.update_scope(ORIGIN, COMMIT, "health-bearer", previous, DESIRED, ISSUER, BACKUP)
+            scope.update_scope(ORIGIN, COMMIT, "health-bearer", previous, DESIRED, ISSUER, BACKUP, None)
 
 
 if __name__ == "__main__":
