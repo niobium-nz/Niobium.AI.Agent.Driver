@@ -46,6 +46,7 @@ public static class DependencyModule
                 "https://login.microsoftonline.com/" + tenant + "/v2.0/.well-known/openid-configuration",
                 new OpenIdConnectConfigurationRetriever(), new HttpDocumentRetriever { RequireHttps = true });
         });
+        builder.Services.AddSingleton<TestRegistryCallerVerification>();
         builder.Services.AddTransient<ICallerContextAccessor, McpCallerContextAdapter>();
         builder.Services.AddTransient<GatewayTools>();
         builder.Services.AddSingleton<IDispatchDelay, DispatchDelay>();

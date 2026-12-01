@@ -43,6 +43,16 @@ The provisioning hook emits the five caller settings for `rg-niobium-agents-test
 
 Record the prior caller settings and vault configuration version before staging. For rollback from the protected baseline, restore the prior vault configuration or write `disabled` if none existed. Deploy the reviewed TEST build again and verify the prior caller settings and reference state along with the disabled baseline. Retain the workspace credential for any already approved use and follow graceful rollback if the environment has issued jobs.
 
+## TEST signed caller verification
+
+Use only the reviewed TEST commit in an approved registry-only window. Before opening it, confirm protected exact-commit health, all seven disabled execution controls, an empty registration and grant registry, and the two approved Entra assignments. Agree on the rollback deadline and the operator who will restore the baseline.
+
+Set the four temporary fields in the `TestRegistryCallerVerification` configuration section together with `AgentGatewayOptions__Enabled=true`. Use a fresh 32-character GUID for `RunId`, an `ExpiresUtc` timestamp in `yyyy-MM-ddTHH:mm:ssZ` format within 15 minutes, and the distinct canonical `PrimaryPrincipal` and `SecondaryPrincipal` keys. Derive the keys from the approved TEST tenant, issuer, user object IDs and OAuth client. Keep the keys in the restricted operator session.
+
+The exact TEST Function App permits only `list_agents` during the window and applies its normal signed bearer validation. A successful listing emits `TEST registry caller verified` with the run marker and one of `A`, `B` or `unmatched`. Capture the two expected labels, empty results and times. Stop the window on an unexpected result. An expired or invalid window denies tool authorization.
+
+Restore `AgentGatewayOptions__Enabled=false` before clearing the four temporary settings. Confirm the seven disabled values, empty registries and protected exact-commit health after rollback. Store outcome counts and labels in the restricted acceptance record.
+
 ## Verification
 
 Use the isolated `AgentJobMaintenanceTests`, `AgentJobSecurityTests`, `AgentFollowUpTests` and real Table adapter tests for claims, retained state, result and callback access, retention and route revocation. Record this separately from actual TEST setting restoration, worker state and outstanding work in the [evidence record](live-acceptance-evidence.md).
