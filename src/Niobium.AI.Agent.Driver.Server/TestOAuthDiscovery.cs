@@ -11,16 +11,19 @@ namespace Niobium.AI.Agent.Driver.Server;
 public sealed class TestOAuthDiscovery(IConfiguration configuration, IOptions<GatewayAuthenticationOptions> authentication)
 {
     private const string Site = "niobiumagents-func-test";
-    private const string Resource = "https://" + Site + ".azurewebsites.net/runtime/webhooks/mcp";
+    private const string Host = Site + ".azurewebsites.net";
+    private const string Resource = "https://" + Host + "/runtime/webhooks/mcp";
 
     [Function(nameof(TestOAuthDiscovery))]
     public IActionResult Run([HttpTrigger(AuthorizationLevel.Anonymous, "get",
         Route = ".well-known/oauth-protected-resource/runtime/webhooks/mcp")] HttpRequest request)
     {
+        string? deployedHost = configuration["WEBSITE_DEFAULT_HOSTNAME"] ?? configuration["WEBSITE_HOSTNAME"];
         if (configuration["TestOAuthDiscovery:UseVersionedEntra"] != "true"
             || configuration["AZURE_FUNCTIONS_ENVIRONMENT"] != "test"
             || configuration["WEBSITE_SITE_NAME"] != Site
-            || configuration["WEBSITE_RESOURCE_GROUP"] != "rg-niobium-agents-test")
+            || configuration["WEBSITE_RESOURCE_GROUP"] != "rg-niobium-agents-test"
+            || !string.Equals(deployedHost, Host, StringComparison.OrdinalIgnoreCase))
         {
             return new NotFoundResult();
         }

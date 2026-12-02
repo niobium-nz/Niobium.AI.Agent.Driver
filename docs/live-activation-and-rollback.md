@@ -39,10 +39,10 @@ The reviewed configuration workflow uses the TEST deployment lock. It verifies p
 
 The optional TEST profile serves the canonical MCP resource metadata at `/.well-known/oauth-protected-resource/runtime/webhooks/mcp`. It advertises Microsoft's `oauth21/2026-08` authorization server and the approved delegated dispatch scope. App Service and the gateway still validate signed Entra v2 access tokens. [Microsoft Entra MCP discovery and token validation](https://learn.microsoft.com/en-us/entra/agent-id/secure-mcp-server-with-entra-id)
 
-1. Deploy the reviewed build with the profile off. Verify protected exact-commit health, anonymous denial, and the seven disabled execution controls. Record the prior TEST App Service authentication exclusions and discovery setting.
+1. Deploy the reviewed build with the profile off. Confirm the Azure default hostname matches the exact HTTPS MCP resource registered on the TEST Entra API. A recreated site with a different default hostname requires a separate discovery and registration review. Verify protected exact-commit health, anonymous denial, and the seven disabled execution controls. Record the prior TEST App Service authentication exclusions and discovery setting.
 2. In the exact TEST Function App, add only the metadata path above to the App Service authentication exclusions. Keep authentication required on health and MCP. Set `oauth-prm-entra-profile` to `2026-08` in the TEST provisioning vault and set `TestOAuthDiscovery__UseVersionedEntra=true` on the reviewed deployment.
 3. Read back the enabled flag. The deployment module merges existing app settings, so explicitly remove only `WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES` after enabling the new route. Verify the old key is absent and rerun the reviewed TEST deployment so both runners check the exact commit with the new profile.
-4. Verify anonymous HTTP 401 on MCP and health, protected exact-commit health, all seven disabled execution controls and HTTP 200 on the canonical metadata path. Check that the live Microsoft metadata matches the advertised issuer and declares S256 and the existing client's token authentication method. Reconnect both TEST client accounts and verify the signed listing receipts before accepting.
+4. Verify anonymous HTTP 401 on MCP and health, protected exact-commit health, all seven disabled execution controls and HTTP 200 on the canonical metadata path. Removing the App Service setting removes its generated resource metadata hint. MCP clients discover the exact path-based well-known URI when the challenge has no hint. Verify discovery with the actual Niobium Workspace connector. Check that the live Microsoft metadata matches the advertised issuer and declares S256 and the existing client's token authentication method. Reconnect both TEST client accounts and verify the signed listing receipts before accepting. [MCP discovery requirements](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#protected-resource-metadata-discovery-requirements) · [ChatGPT discovery](https://developers.openai.com/plugins/build/auth)
 5. If verification fails, restore the prior profile value or use `disabled` when it was absent. Restore the saved App Service discovery scope, set the versioned runtime flag to `false`, and restore the earlier authentication exclusions. Verify the previous discovery, protected health, and disabled controls. The reviewed build provisions the explicit false value when the profile is disabled. Earlier builds can restore the App Service default setting, which must be removed again at the next versioned cutover.
 
 ## TEST caller settings and existing vault reference
@@ -51,7 +51,17 @@ The TEST operator can stage the issued workspace credential without sending its 
 
 The provisioning hook emits the five caller settings for `rg-niobium-agents-test`. It also sets `AgentGatewayCredentialReference__Alias` to the canonical alias and `AgentGatewayCredentialReference__Value` to a versionless reference to the existing secret. Verify the resulting caller settings and the Key Vault reference resolution status from Azure. Check protected exact-commit health, anonymous denial, and all seven disabled execution controls after deployment. The global flag stays off during this staging step. Use a separately approved registry-only window for the live caller checks.
 
-Record the prior caller settings and vault configuration version before staging. For rollback from the protected baseline, restore the prior vault configuration or write `disabled` if none existed. Deploy the reviewed TEST build again and verify the prior caller settings and reference state along with the disabled baseline. Retain the workspace credential for any already approved use and follow graceful rollback if the environment has issued jobs.
+Record the prior caller settings and vault configuration version before staging. For rollback from the protected baseline, restore that vault configuration or write `disabled` if none existed. The deployment module retains omitted settings. Explicitly restore the saved value for each of the following settings on the exact TEST site, or remove that setting if it was absent in the saved state.
+
+- `GatewayAuthenticationOptions__TenantId`
+- `GatewayAuthenticationOptions__Audience`
+- `GatewayAuthenticationOptions__AllowedClientIds__0`
+- `GatewayAuthenticationOptions__RequiredScope`
+- `AgentGatewayOptions__InternalWorkspaceKey`
+- `AgentGatewayCredentialReference__Alias`
+- `AgentGatewayCredentialReference__Value`
+
+Compare the current values with the recorded staged state before applying that rollback. Deploy the reviewed TEST build again and verify the prior caller settings and reference state along with the disabled baseline. Retain the workspace credential for any already approved use and follow graceful rollback if the environment has issued jobs.
 
 ## TEST signed caller verification
 

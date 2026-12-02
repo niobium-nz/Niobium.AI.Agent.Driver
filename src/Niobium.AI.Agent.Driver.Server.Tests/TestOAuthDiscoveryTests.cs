@@ -40,6 +40,9 @@ public sealed class TestOAuthDiscoveryTests
     [DataRow("AZURE_FUNCTIONS_ENVIRONMENT", "prod")]
     [DataRow("WEBSITE_SITE_NAME", "niobiumagents-func-prod")]
     [DataRow("WEBSITE_RESOURCE_GROUP", "rg-niobium-agents-prod")]
+    [DataRow("WEBSITE_HOSTNAME", null)]
+    [DataRow("WEBSITE_HOSTNAME", "niobiumagents-func-test-1234.westus2.azurewebsites.net")]
+    [DataRow("WEBSITE_DEFAULT_HOSTNAME", "niobiumagents-func-test-1234.westus2.azurewebsites.net")]
     public void DiscoveryRequiresExplicitActivationOnTheTestSite(string setting, string? value)
     {
         Dictionary<string, string?> settings = TestSettings();
@@ -71,7 +74,8 @@ public sealed class TestOAuthDiscoveryTests
         ["TestOAuthDiscovery:UseVersionedEntra"] = "true",
         ["AZURE_FUNCTIONS_ENVIRONMENT"] = "test",
         ["WEBSITE_SITE_NAME"] = "niobiumagents-func-test",
-        ["WEBSITE_RESOURCE_GROUP"] = "rg-niobium-agents-test"
+        ["WEBSITE_RESOURCE_GROUP"] = "rg-niobium-agents-test",
+        ["WEBSITE_HOSTNAME"] = "niobiumagents-func-test.azurewebsites.net"
     };
 
     private static GatewayAuthenticationOptions TestAuthentication() => new()
