@@ -39,6 +39,7 @@ function Read-TestProvisioningValue([string]$VaultName, [string]$SecretName) {
 # Read the reviewed values from TEST Key Vault so a later feature deployment can restore them.
 # The running app may be absent or its settings may have drifted.
 $testOAuthScope = ''
+$useVersionedTestOAuth = $false
 $testCallerSettings = [ordered]@{}
 if ($env:AZURE_ENV_NAME -ceq 'test' -and $env:AZURE_RESOURCE_GROUP -ceq 'rg-niobium-agents-test') {
 	$testVault = 'niobiumagents-kv-test'
@@ -78,6 +79,14 @@ if ($env:AZURE_ENV_NAME -ceq 'test' -and $env:AZURE_RESOURCE_GROUP -ceq 'rg-niob
 				throw 'The approved TEST caller configuration does not match the deployment tenant and discovery scope.'
 			}
 
+			$oauthProfile = Read-TestProvisioningValue $testVault 'oauth-prm-entra-profile'
+			if ($null -ne $oauthProfile -and $oauthProfile -cne 'disabled') {
+				if ($oauthProfile -cne '2026-08' -or $content -match '(?m)^\s*param\s+useTestVersionedOAuthDiscovery\s*=') {
+					throw 'The versioned TEST Entra discovery input is invalid or already defined.'
+				}
+				$useVersionedTestOAuth = $true
+			}
+
 			$testCallerSettings = [ordered]@{
 				GatewayAuthenticationOptions__TenantId = $caller.tenantId.ToLowerInvariant()
 				GatewayAuthenticationOptions__Audience = $caller.audience.ToLowerInvariant()
@@ -103,6 +112,10 @@ $lines.Add('param appSettings = [')
 
 foreach ($environmentVariable in $environmentVariables) {
 	$runtimeSettingName = $environmentVariable.Name.Substring($prefix.Length) -ireplace '^KV_', ''
+	if ($runtimeSettingName -ieq 'TestOAuthDiscovery__UseVersionedEntra' -or
+		($useVersionedTestOAuth -and $runtimeSettingName -ieq 'WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES')) {
+		throw 'A runner input conflicts with the TEST-only discovery mode.'
+	}
 	if ($testCallerSettings.Count -gt 0 -and (
 		$testCallerSettings.Contains($runtimeSettingName) -or
 		$runtimeSettingName -ilike 'GatewayAuthenticationOptions__AllowedClientIds__*' -or
@@ -136,6 +149,9 @@ foreach ($setting in $testCallerSettings.GetEnumerator()) {
 $lines.Add(']')
 if ($testOAuthScope) {
 	$lines.Add("param testOAuthDiscoveryScope = '$testOAuthScope'")
+}
+if ($useVersionedTestOAuth) {
+	$lines.Add('param useTestVersionedOAuthDiscovery = true')
 }
 $lines.Add($generatedBlockEnd)
 

@@ -42,6 +42,14 @@ function global:az {
                     Write-Output "ERROR: (SecretNotFound) synthetic caller configuration missing"
                 }
             }
+            'oauth-prm-entra-profile' {
+                if ($env:FAKE_AZ_OAUTH_PROFILE) {
+                    Write-Output $env:FAKE_AZ_OAUTH_PROFILE
+                } else {
+                    $global:LASTEXITCODE = 1
+                    Write-Output "ERROR: (SecretNotFound) synthetic Entra profile missing"
+                }
+            }
             default { throw 'Unexpected Key Vault value requested' }
         }
     }
@@ -124,7 +132,8 @@ class AppSettingsTests(unittest.TestCase):
             self.assertFalse(Path(str(path) + ".backup").exists())
 
     def generate_with_scope_vault(self, *, target="test", scope=TEST_SCOPE, error="",
-                                  caller="", tenant=TEST_TENANT, resource_group=None, runner_settings=None):
+                                  caller="", tenant=TEST_TENANT, resource_group=None, runner_settings=None,
+                                  oauth_profile=""):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             parameters = root / "main.bicepparam"
@@ -139,7 +148,8 @@ class AppSettingsTests(unittest.TestCase):
                                 "AZURE_TENANT_ID": tenant,
                                 "HOOK_SCRIPT": str(ROOT / "infra/scripts/SetAppSettings.ps1"),
                                 "PARAMETER_FILE": str(parameters), "FAKE_AZ_LOG": str(log),
-                                "FAKE_AZ_SCOPE": scope, "FAKE_AZ_ERROR": error, "FAKE_AZ_CALLER": caller})
+                                "FAKE_AZ_SCOPE": scope, "FAKE_AZ_ERROR": error, "FAKE_AZ_CALLER": caller,
+                                "FAKE_AZ_OAUTH_PROFILE": oauth_profile})
             environment.update(runner_settings or {})
             result = subprocess.run(["pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(wrapper)],
                                     env=environment, text=True, capture_output=True)
@@ -195,9 +205,38 @@ class AppSettingsTests(unittest.TestCase):
             self.assertIn(f"name: '{name}'\n    value: '{value}'", parameters)
             self.assertRegex(name, r"^[a-zA-Z0-9_.]+$")
         self.assertIn("keyvault secret show --vault-name niobiumagents-kv-test --name gateway-caller-configuration", calls[2])
-        self.assertEqual(3, len(calls))
+        self.assertEqual(4, len(calls))
+        self.assertNotIn("useTestVersionedOAuthDiscovery", parameters)
         self.assertNotIn(TEST_CALLER["credentialAlias"], "\n".join(calls))
         self.assertNotIn(TEST_CALLER["allowedClientId"], result.stdout + result.stderr)
+
+    def test_approved_entra_profile_requires_the_test_caller_configuration(self):
+        for target, resource_group, caller, enabled in (
+                ("test", "rg-niobium-agents-test", json.dumps(TEST_CALLER), True),
+                ("test", "rg-niobium-agents-test", "", False),
+                ("test", "another-test-group", json.dumps(TEST_CALLER), False),
+                ("prod", "rg-niobium-agents-prod", json.dumps(TEST_CALLER), False)):
+            with self.subTest(target=target, resource_group=resource_group, enabled=enabled):
+                result, parameters, calls = self.generate_with_scope_vault(
+                    target=target, resource_group=resource_group, scope=TEST_CALLER_SCOPE,
+                    caller=caller, oauth_profile="2026-08")
+
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(enabled, "param useTestVersionedOAuthDiscovery = true" in parameters)
+                self.assertEqual(enabled, any("--name oauth-prm-entra-profile" in call for call in calls))
+
+    def test_unknown_entra_profile_or_competing_prm_setting_is_rejected(self):
+        for profile, settings in (
+                ("unexpected-profile", {}),
+                ("2026-08", {"APPSETTING_WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES": TEST_SCOPE}),
+                ("2026-08", {"APPSETTING_TestOAuthDiscovery__UseVersionedEntra": "true"})):
+            with self.subTest(profile=profile, settings=settings):
+                result, parameters, _ = self.generate_with_scope_vault(
+                    scope=TEST_CALLER_SCOPE, caller=json.dumps(TEST_CALLER),
+                    oauth_profile=profile, runner_settings=settings)
+
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("using 'main.bicep'\n", parameters)
 
     def test_test_caller_does_not_project_to_production_other_groups_or_disabled_configuration(self):
         cases = (
