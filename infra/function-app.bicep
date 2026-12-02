@@ -75,9 +75,11 @@ var allAppSettings = union(
       APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${sharedManagedIdentity.properties.clientId};Authorization=AAD'
       AzureFunctionsJobHost__logging__logLevel__default: 'Information'
     },
-    versionedTestOAuth ? {
-      TestOAuthDiscovery__UseVersionedEntra: 'true'
-    } : environmentName == 'test' && !empty(testOAuthDiscoveryScope) ? {
+    // The site module merges existing settings, so set the flag in both TEST modes.
+    driverTestSite ? {
+      TestOAuthDiscovery__UseVersionedEntra: versionedTestOAuth ? 'true' : 'false'
+    } : {},
+    !versionedTestOAuth && environmentName == 'test' && !empty(testOAuthDiscoveryScope) ? {
       WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES: testOAuthDiscoveryScope
     } : {}
 )
