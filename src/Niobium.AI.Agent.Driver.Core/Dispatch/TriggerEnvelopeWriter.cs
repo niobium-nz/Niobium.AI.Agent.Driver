@@ -155,4 +155,7 @@ public static class TriggerEnvelopeWriter
 
 /// <summary>One frozen request shared by all immediate attempts. Contains no credential.</summary>
 public sealed record PreparedDispatch(string TargetAgent, string HandoffId, string ApiChannelId,
-    string IdempotencyKey, ReadOnlyMemory<byte> Body);
+    string IdempotencyKey, ReadOnlyMemory<byte> Body)
+{
+    public bool IsTrackedStart { get; init; }
+}

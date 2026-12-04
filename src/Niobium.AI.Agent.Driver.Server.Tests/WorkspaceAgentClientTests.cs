@@ -65,6 +65,37 @@ public sealed class WorkspaceAgentClientTests
     }
 
     [TestMethod]
+    [DataRow(true, "{\"error\":{\"code\":\"insufficient_workspace_credits\",\"message\":\"private-provider-body\"}}", "InsufficientWorkspaceCredits")]
+    [DataRow(true, "{\"error\":{\"code\":\"private-provider-body\"}}", "Unclassified")]
+    [DataRow(true, "{\"error\":{\"code\":\"insufficient_workspace_credits\",\"code\":\"private-provider-body\"}}", "Unclassified")]
+    [DataRow(true, "private-provider-body", "Unclassified")]
+    [DataRow(true, null, "Unclassified")]
+    [DataRow(false, "{\"error\":{\"code\":\"insufficient_workspace_credits\"}}", null)]
+    public async Task ConflictDiagnosticsAreAllowlistedAndPreserveDefinitiveRejection(
+        bool tracked, string? body, string? expectedReason)
+    {
+        using RecordingHttpHandler handler = new((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
+        { Content = body is null ? new ThrowingContent() : new StringContent(body) }));
+        using HttpClient http = new(handler);
+        GatewayFixture fixture = new();
+        RecordingLogger logger = new();
+        WorkspaceAgentClient client = new(http, Options.Create(fixture.Options), new RecordingDelay(), TimeProvider.System, logger);
+
+        DispatchAgentResult result = await client.DispatchAsync(
+            Prepare(fixture) with { IsTrackedStart = tracked }, "test-token", default);
+
+        Assert.AreEqual(DispatchState.Rejected, result.DispatchState);
+        Assert.AreEqual(GatewayError.UpstreamConfiguration, result.ErrorCode);
+        Assert.AreEqual(RetryAdvice.OperatorActionRequired, result.RetryAdvice);
+        Assert.AreEqual(1, handler.Bodies.Count);
+        string? diagnostic = logger.Messages.SingleOrDefault(message =>
+            message.StartsWith("Workspace Agent trigger conflict ", StringComparison.Ordinal));
+        if (expectedReason is null) { Assert.IsNull(diagnostic); }
+        else { Assert.IsTrue(diagnostic?.EndsWith(" " + expectedReason, StringComparison.Ordinal) == true); }
+        Assert.IsFalse(string.Join('\n', logger.Messages).Contains("private-provider-body", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     [DataRow(500, 400, DispatchState.OutcomeUnknown)]
     [DataRow(503, 202, DispatchState.Accepted)]
     [DataRow(408, 403, DispatchState.OutcomeUnknown)]

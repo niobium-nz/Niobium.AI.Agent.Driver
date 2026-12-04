@@ -82,7 +82,8 @@ public static class JobWire
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(new { input = envelope, conversation_key = job.ProviderConversationKey }, GatewayJson.Options);
         if (body.Length > maxBodyBytes) { throw new JobException(JobError.InputTooLarge); }
         return new(job.TargetAgent, job.HandoffId, job.ApiChannelId,
-            StableIdentity.Derive("niobium-job-dispatch-v1", job.WorkspaceKey, job.JobId), body);
+            StableIdentity.Derive("niobium-job-dispatch-v1", job.WorkspaceKey, job.JobId), body)
+        { IsTrackedStart = true };
     }
 
     private static bool NonblankString(JsonElement value, int maxLength) => value.ValueKind == JsonValueKind.String

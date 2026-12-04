@@ -16,6 +16,7 @@ public sealed class AgentJobFlowTests
         AgentJobFixture f = new(); await f.SeedAsync();
         f.Provider.OnDispatch = async prepared =>
         {
+            Assert.IsTrue(prepared.IsTrackedStart);
             using JsonDocument body = JsonDocument.Parse(prepared.Body);
             using JsonDocument envelope = JsonDocument.Parse(body.RootElement.GetProperty("input").GetString()!);
             string id = envelope.RootElement.GetProperty("job_id").GetString()!;
