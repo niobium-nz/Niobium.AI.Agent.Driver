@@ -16,6 +16,8 @@ namespace Niobium.AI.Agent.Driver.Server;
 
 public static class DependencyModule
 {
+    private const string CredentialReferenceSection = "AgentGatewayCredentialReference";
+
     public static TBuilder AddAgentGateway<TBuilder>(this TBuilder builder) where TBuilder : IHostApplicationBuilder
     {
         Niobium.Platform.StorageTable.DependencyModule.AddDatabase(builder);
@@ -23,7 +25,7 @@ public static class DependencyModule
         builder.Services.AddOptions<AgentGatewayOptions>().BindConfiguration(nameof(AgentGatewayOptions))
             .PostConfigure<IConfiguration>(static (options, configuration) =>
             {
-                IConfigurationSection reference = configuration.GetSection("AgentGatewayCredentialReference");
+                IConfigurationSection reference = configuration.GetSection(CredentialReferenceSection);
                 string? alias = reference["Alias"];
                 string? value = reference["Value"];
                 if (alias is null && value is null) { return; }
@@ -36,6 +38,18 @@ public static class DependencyModule
             })
             .Validate(o => o.IsValid(), "Invalid AgentGatewayOptions.").ValidateOnStart();
         builder.Services.AddOptions<GatewayAuthenticationOptions>().BindConfiguration(nameof(GatewayAuthenticationOptions))
+            .PostConfigure<IConfiguration>(static (options, configuration) =>
+            {
+                bool stagedTestCaller = configuration["WEBSITE_SITE_NAME"] == "niobiumagents-func-test"
+                    && configuration["WEBSITE_RESOURCE_GROUP"] == "rg-niobium-agents-test"
+                    && configuration.GetSection(CredentialReferenceSection).Exists();
+                if (stagedTestCaller)
+                {
+                    // App Service can retain older array entries when staging the single approved client.
+                    string? approvedClient = configuration["GatewayAuthenticationOptions:AllowedClientIds:0"];
+                    options.AllowedClientIds = approvedClient is null ? [] : [approvedClient];
+                }
+            })
             .Validate<IOptions<AgentGatewayOptions>>((o, g) => !g.Value.Enabled || o.IsValid(),
                 "Enabled gateway requires single-tenant Entra OAuth configuration.").ValidateOnStart();
         builder.Services.AddSingleton<IConfigurationManager<OpenIdConnectConfiguration>>(provider =>

@@ -22,8 +22,9 @@ public sealed class GatewayTools(ICallerContextAccessor callers, ListAgentsFlow 
             if (context.Arguments is { Count: > 0 }) { throw new GatewayException(GatewayError.InvalidRequest); }
             if (!settings.Value.Enabled && verification?.AllowsListing(context.Name) == true)
             {
+                Guid authorizedRunId = verification.AuthorizeListing(caller);
                 ListAgentsResult verified = await list.VerifyEmptyRegistryAsync(caller, budget.Token);
-                verification.RecordSuccessfulListing(caller);
+                verification.RecordSuccessfulListing(caller, authorizedRunId);
                 return ToolResult(verified, false);
             }
             ListAgentsResult result = await list.ExecuteAsync(caller, budget.Token);

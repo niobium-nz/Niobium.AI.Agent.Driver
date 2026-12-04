@@ -79,6 +79,45 @@ public sealed class GatewayReviewRegressionTests
     }
 
     [TestMethod]
+    [DataRow("niobiumagents-func-test", "rg-niobium-agents-test", true, true, 1)]
+    [DataRow("niobiumagents-func-test", "rg-niobium-agents-test", true, false, 0)]
+    [DataRow("niobiumagents-func-test", "rg-niobium-agents-test", false, true, 2)]
+    [DataRow("niobiumagents-func-prod", "rg-niobium-agents-test", true, true, 2)]
+    [DataRow("niobiumagents-func-test", "rg-niobium-agents-prod", true, true, 2)]
+    public void StagedTestCallerSettingsUseTheApprovedClientIndex(
+        string site, string group, bool stagedReference, bool configuredClient, int expectedClientCount)
+    {
+        const string approvedClient = "22222222-2222-2222-2222-222222222222";
+        const string retainedClient = "33333333-3333-3333-3333-333333333333";
+        HostApplicationBuilder builder = new(new HostApplicationBuilderSettings { DisableDefaults = true });
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["WEBSITE_SITE_NAME"] = site,
+            ["WEBSITE_RESOURCE_GROUP"] = group,
+            ["GatewayAuthenticationOptions:TenantId"] = "11111111-1111-1111-1111-111111111111",
+            ["GatewayAuthenticationOptions:Audience"] = "44444444-4444-4444-4444-444444444444",
+            ["GatewayAuthenticationOptions:AllowedClientIds:1"] = retainedClient
+        });
+        if (stagedReference)
+        {
+            builder.Configuration["AgentGatewayCredentialReference:Alias"] = "workspace--test";
+            builder.Configuration["AgentGatewayCredentialReference:Value"] = "synthetic-provisioned-credential";
+        }
+        if (configuredClient)
+        {
+            builder.Configuration["GatewayAuthenticationOptions:AllowedClientIds:0"] = approvedClient;
+        }
+        builder.AddAgentGateway();
+        using ServiceProvider services = builder.Services.BuildServiceProvider();
+
+        GatewayAuthenticationOptions options = services.GetRequiredService<IOptions<GatewayAuthenticationOptions>>().Value;
+        Assert.HasCount(expectedClientCount, options.AllowedClientIds);
+        if (expectedClientCount > 0) { Assert.AreEqual(approvedClient, options.AllowedClientIds[0]); }
+        if (expectedClientCount == 2) { Assert.AreEqual(retainedClient, options.AllowedClientIds[1]); }
+        Assert.AreEqual(expectedClientCount > 0, options.IsValid());
+    }
+
+    [TestMethod]
     public async Task AuthenticationCancellationIsADeadlineBeforeAnyDispatch()
     {
         GatewayFixture fixture = new();

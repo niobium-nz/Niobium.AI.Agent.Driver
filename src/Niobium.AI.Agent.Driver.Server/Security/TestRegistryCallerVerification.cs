@@ -16,13 +16,25 @@ public sealed class TestRegistryCallerVerification(IConfiguration configuration,
 
     public bool AllowsListing(string? toolName) => toolName == "list_agents" && TryGetWindow(out _);
 
-    public void RecordSuccessfulListing(CallerContext caller)
+    public Guid AuthorizeListing(CallerContext caller)
     {
-        if (!TryGetWindow(out Guid runId)) { throw new GatewayException(GatewayError.GatewayDisabled); }
+        _ = RequireApprovedLabel(caller, out Guid runId);
+        return runId;
+    }
 
-        string label = caller.PrincipalKey == settings["PrimaryPrincipal"] ? "A"
-            : caller.PrincipalKey == settings["SecondaryPrincipal"] ? "B" : "unmatched";
+    public void RecordSuccessfulListing(CallerContext caller, Guid authorizedRunId)
+    {
+        string label = RequireApprovedLabel(caller, out Guid runId);
+        if (runId != authorizedRunId) { throw new GatewayException(GatewayError.GatewayDisabled); }
         logger.LogInformation("TEST registry caller verified {RunId} {CallerLabel}", runId.ToString("N"), label);
+    }
+
+    private string RequireApprovedLabel(CallerContext caller, out Guid runId)
+    {
+        if (!TryGetWindow(out runId)) { throw new GatewayException(GatewayError.GatewayDisabled); }
+        if (caller.PrincipalKey == settings["PrimaryPrincipal"]) { return "A"; }
+        if (caller.PrincipalKey == settings["SecondaryPrincipal"]) { return "B"; }
+        throw new GatewayException(GatewayError.Forbidden);
     }
 
     private bool TryGetWindow(out Guid runId)

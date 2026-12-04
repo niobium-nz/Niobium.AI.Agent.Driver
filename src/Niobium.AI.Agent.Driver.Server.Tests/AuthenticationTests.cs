@@ -155,8 +155,8 @@ public sealed class AuthenticationTests
             StableIdentity.Derive("niobium-principal-v1", settings.Issuer, Tenant, "oid:" + Subject, Client);
         fields["TestRegistryCallerVerification:SecondaryPrincipal"] =
             StableIdentity.Derive("niobium-principal-v1", settings.Issuer, Tenant, "oid:" + secondarySubject, Client);
-        TestRegistryCallerVerification verification = new(new ConfigurationBuilder().AddInMemoryCollection(fields).Build(),
-            clock, logger);
+        IConfigurationRoot configuration = new ConfigurationBuilder().AddInMemoryCollection(fields).Build();
+        TestRegistryCallerVerification verification = new(configuration, clock, logger);
         McpCallerContextAdapter adapter = new(Options.Create(settings), Options.Create(fixture.Options), new Discovery(key), verification);
         GatewayTools tools = new(adapter, fixture.ListFlow(), fixture.DispatchFlow(), Options.Create(fixture.Options), verification);
         string primaryBearer = Token(settings, key);
@@ -166,17 +166,32 @@ public sealed class AuthenticationTests
         var appOnly = await tools.ListAsync(Context(Token(settings, key, appOnly: true), "list_agents"), default);
         Assert.AreEqual("forbidden", appOnly.StructuredContent!["error_code"]!.GetValue<string>());
         Assert.AreEqual(0, logger.Messages.Count);
-        foreach (string subject in new[] { Subject, secondarySubject, "55555555-5555-5555-5555-555555555555" })
+        foreach (string subject in new[] { Subject, secondarySubject })
         {
             var listing = await tools.ListAsync(Context(Token(settings, key, subject: subject), "list_agents"), default);
             Assert.IsFalse(listing.IsError == true);
             Assert.AreEqual(0, listing.StructuredContent!["agents"]!.AsArray().Count);
         }
+        int grantQueries = fixture.Grants.Enumerations;
+        string unapprovedBearer = Token(settings, key, subject: "55555555-5555-5555-5555-555555555555");
+        var unapproved = await tools.ListAsync(Context(unapprovedBearer, "list_agents"), default);
+        Assert.IsTrue(unapproved.IsError == true);
+        Assert.AreEqual("forbidden", unapproved.StructuredContent!["error_code"]!.GetValue<string>());
+        Assert.AreEqual(grantQueries, fixture.Grants.Enumerations);
+
+        CallerContext primary = await adapter.GetAsync(Context(primaryBearer, "list_agents"), default);
+        Guid runId = verification.AuthorizeListing(primary);
+        configuration["TestRegistryCallerVerification:RunId"] = "22222222222222222222222222222222";
+        GatewayException superseded = Assert.ThrowsExactly<GatewayException>(() =>
+            verification.RecordSuccessfulListing(primary, runId));
+        Assert.AreEqual(GatewayError.GatewayDisabled, superseded.Code);
+        configuration["TestRegistryCallerVerification:RunId"] = runId.ToString("N");
+
         clock.Now = clock.Now.AddMinutes(6);
         var expired = await tools.ListAsync(Context(primaryBearer, "list_agents"), default);
         Assert.AreEqual("gateway_disabled", expired.StructuredContent!["error_code"]!.GetValue<string>());
         GatewayException expiredReceipt = Assert.ThrowsExactly<GatewayException>(() =>
-            verification.RecordSuccessfulListing(fixture.Caller));
+            verification.RecordSuccessfulListing(primary, runId));
         Assert.AreEqual(GatewayError.GatewayDisabled, expiredReceipt.Code);
         fixture.Options.Enabled = true;
         var conflicting = await tools.DispatchAsync(Context(primaryBearer), default);
@@ -184,8 +199,7 @@ public sealed class AuthenticationTests
         CollectionAssert.AreEqual(new[]
         {
             "TEST registry caller verified 11111111111111111111111111111111 A",
-            "TEST registry caller verified 11111111111111111111111111111111 B",
-            "TEST registry caller verified 11111111111111111111111111111111 unmatched"
+            "TEST registry caller verified 11111111111111111111111111111111 B"
         }, logger.Messages);
         Assert.AreEqual(0, fixture.Provider.Calls.Count);
     }
