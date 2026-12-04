@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -44,6 +45,7 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
         Stopwatch elapsed = Stopwatch.StartNew();
         bool uncertain = false, sent = false;
         string? runId = null;
+        ConflictReason? conflict = null;
         AttemptOutcome outcome = new(false, false, false, GatewayError.DeadlineExceeded);
         int attempts = 0;
         for (int attempt = 1; attempt <= options.MaxDispatchAttempts; attempt++)
@@ -89,6 +91,10 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
                     }
                     break;
                 }
+                if (request.IsTrackedStart && response.StatusCode == HttpStatusCode.Conflict)
+                {
+                    conflict = await ReadConflictReasonAsync(response.Content, attemptDeadline.Token);
+                }
                 retryAfter = response.Headers.RetryAfter?.Delta;
                 if (retryAfter is null && response.Headers.RetryAfter?.Date is DateTimeOffset date)
                 { retryAfter = date - clock.GetUtcNow(); }
@@ -116,8 +122,40 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
                 ErrorCode: GatewayError.DeadlineExceeded, RetryAdvice: RetryAdvice.RetrySameEventOnly);
         logger.LogInformation("Gateway dispatch {EventHash} {TargetAlias} {Outcome} {Attempts} {DurationMs}",
             request.IdempotencyKey, request.TargetAgent, result.DispatchState, attempts, elapsed.ElapsedMilliseconds);
+        if (conflict is ConflictReason reason)
+        {
+            logger.LogInformation("Workspace Agent trigger conflict {EventHash} {TargetAlias} {ConflictReason}",
+                request.IdempotencyKey, request.TargetAgent, reason);
+        }
         return new(result, runId);
     }
+
+    private async Task<ConflictReason> ReadConflictReasonAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(1));
+        try
+        {
+            using JsonDocument document = await ReadBoundedJsonAsync(content, deadline.Token);
+            JsonElement root = document.RootElement;
+            RequireObject(root);
+            if (root.TryGetProperty("error", out JsonElement error))
+            {
+                RequireObject(error);
+                if (Text(error, "code") == "insufficient_workspace_credits")
+                {
+                    return ConflictReason.InsufficientWorkspaceCredits;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // A failed diagnostic read cannot undo a definitive HTTP conflict.
+        }
+        return ConflictReason.Unclassified;
+    }
+
+    private enum ConflictReason { Unclassified, InsufficientWorkspaceCredits }
 
     private static bool IsCredential(string? value) => !string.IsNullOrWhiteSpace(value)
         && !value.StartsWith("@Microsoft.KeyVault(", StringComparison.Ordinal) && !value.Any(char.IsWhiteSpace);
