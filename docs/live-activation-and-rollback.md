@@ -35,6 +35,44 @@ The reviewed configuration workflow uses the TEST deployment lock. It verifies p
 2. For operator recovery, coordinate a TEST window and check the current deployed commit and setting. Have an authorized vault operator read the snapshot privately and set `oauth-prm-discovery-scope` to `disabled` to pause Bicep projection. Restore the exact `previous` value on the TEST app. A JSON `null` means remove only the discovery scope setting. An empty string means restore the setting with an empty value. Record the reference without recording the setting value.
 3. Verify protected exact-commit health, anonymous denial and all seven disabled execution settings again after the app settles. Inspect the OAuth challenge separately. Restoring an earlier discovery value can also restore its earlier behavior. Record whether health and flags recovered and whether interactive OAuth still needs acceptance.
 
+## Versioned TEST Entra OAuth discovery
+
+The optional TEST profile serves the canonical MCP resource metadata at `/.well-known/oauth-protected-resource/runtime/webhooks/mcp`. It advertises Microsoft's `oauth21/2026-08` authorization server and the approved delegated dispatch scope. App Service and the gateway still validate signed Entra v2 access tokens. [Microsoft Entra MCP discovery and token validation](https://learn.microsoft.com/en-us/entra/agent-id/secure-mcp-server-with-entra-id)
+
+1. Deploy the reviewed build with the profile off. Confirm the Azure default hostname matches the exact HTTPS MCP resource registered on the TEST Entra API. A recreated site with a different default hostname requires a separate discovery and registration review. Verify protected exact-commit health, anonymous denial, and the seven disabled execution controls. Record the prior TEST App Service authentication exclusions and discovery setting.
+2. In the exact TEST Function App, add only the metadata path above to the App Service authentication exclusions. Keep authentication required on health and MCP. Set `oauth-prm-entra-profile` to `2026-08` in the TEST provisioning vault and set `TestOAuthDiscovery__UseVersionedEntra=true` on the reviewed deployment.
+3. Read back the enabled flag. The deployment module merges existing app settings, so explicitly remove only `WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES` after enabling the new route. Verify the old key is absent and rerun the reviewed TEST deployment so both runners check the exact commit with the new profile.
+4. Verify anonymous HTTP 401 on MCP and health, protected exact-commit health, all seven disabled execution controls and HTTP 200 on the canonical metadata path. Removing the App Service setting removes its generated resource metadata hint. MCP clients discover the exact path-based well-known URI when the challenge has no hint. Verify discovery with the actual Niobium Workspace connector. Check that the live Microsoft metadata matches the advertised issuer and declares S256 and the existing client's token authentication method. Reconnect both TEST client accounts and verify the signed listing receipts before accepting. [MCP discovery requirements](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#protected-resource-metadata-discovery-requirements) · [ChatGPT discovery](https://developers.openai.com/plugins/build/auth)
+5. If verification fails, restore the prior profile value or use `disabled` when it was absent. Restore the saved App Service discovery scope, set the versioned runtime flag to `false`, and restore the earlier authentication exclusions. Verify the previous discovery, protected health, and disabled controls. The reviewed build provisions the explicit false value when the profile is disabled. Earlier builds can restore the App Service default setting, which must be removed again at the next versioned cutover.
+
+## TEST caller settings and existing vault reference
+
+The TEST operator can stage the issued workspace credential without sending its value through GitHub Actions. Record the reviewed caller settings as JSON in `gateway-caller-configuration` in `niobiumagents-kv-test`. The five fields are `tenantId`, `audience`, `allowedClientId`, `workspaceKey`, and `credentialAlias`. Use the verified TEST tenant and v2 API audience, the single approved delegated OAuth client, the internal workspace key, and the alias of the secret already in TEST Key Vault. The approved discovery scope must be `api://<audience>/AgentGateway.Dispatch` for this configuration.
+
+The provisioning hook emits the five caller settings for `rg-niobium-agents-test`. It also sets `AgentGatewayCredentialReference__Alias` to the canonical alias and `AgentGatewayCredentialReference__Value` to a versionless reference to the existing secret. With this reference staged on the exact TEST app, the gateway authorizes only the approved client in `GatewayAuthenticationOptions__AllowedClientIds__0`. Verify that entry against the manifest and check the Key Vault reference resolution status from Azure. Check protected exact-commit health, anonymous denial, and all seven disabled execution controls after deployment. The global flag stays off during this staging step. Use a separately approved registry-only window for the live caller checks.
+
+Record the prior caller settings and vault configuration version before staging. For rollback from the protected baseline, restore that vault configuration or write `disabled` if none existed. The deployment module retains omitted settings. Explicitly restore the saved value for each of the following settings on the exact TEST site, or remove that setting if it was absent in the saved state.
+
+- `GatewayAuthenticationOptions__TenantId`
+- `GatewayAuthenticationOptions__Audience`
+- `GatewayAuthenticationOptions__AllowedClientIds__0`
+- `GatewayAuthenticationOptions__RequiredScope`
+- `AgentGatewayOptions__InternalWorkspaceKey`
+- `AgentGatewayCredentialReference__Alias`
+- `AgentGatewayCredentialReference__Value`
+
+Compare the current values with the recorded staged state before applying that rollback. Deploy the reviewed TEST build again and verify the prior caller settings and reference state along with the disabled baseline. Retain the workspace credential for any already approved use and follow graceful rollback if the environment has issued jobs.
+
+## TEST signed caller verification
+
+Use only the reviewed TEST commit in an approved registry-only window. Before opening it, confirm protected exact-commit health, all seven disabled execution controls, an empty registration and grant registry, and the two approved Entra assignments. Agree on the rollback deadline and the operator who will restore the baseline.
+
+Keep all seven execution controls disabled throughout the check. Set the five temporary fields in the `TestRegistryCallerVerification` configuration section together. Use a fresh 32-character GUID for `RunId`, fixed `OpensUtc` and `ExpiresUtc` timestamps in `yyyy-MM-ddTHH:mm:ssZ` format at most 15 minutes apart, and the distinct canonical `PrimaryPrincipal` and `SecondaryPrincipal` keys. Derive the keys from the approved TEST tenant, issuer, user object IDs and OAuth client. Keep the keys in the restricted operator session.
+
+The exact TEST Function App permits only `list_agents` during the window. It validates the signed bearer and checks the caller against A and B before looking up grants. A grant row in the authorized caller's partition blocks the listing. A successful listing in the same active window emits `TEST registry caller verified` with the run marker and label `A` or `B`. Capture the two expected labels, empty results and times. Stop the window on an unexpected result. An expired or invalid window denies tool authorization, and a configured window conflicts with global execution enablement.
+
+Verify all seven execution controls are disabled before clearing the five temporary settings. Confirm the same controls, empty registries and protected exact-commit health after rollback. Store outcome counts and labels in the restricted acceptance record.
+
 ## Verification
 
 Use the isolated `AgentJobMaintenanceTests`, `AgentJobSecurityTests`, `AgentFollowUpTests` and real Table adapter tests for claims, retained state, result and callback access, retention and route revocation. Record this separately from actual TEST setting restoration, worker state and outstanding work in the [evidence record](live-acceptance-evidence.md).

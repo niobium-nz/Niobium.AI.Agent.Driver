@@ -16,6 +16,9 @@ param appSettings array = []
 @description('Approved TEST OAuth discovery scope. Empty until the TEST scope is configured.')
 param testOAuthDiscoveryScope string = ''
 
+@description('Publish the reviewed versioned Entra discovery profile on the exact TEST site.')
+param useTestVersionedOAuthDiscovery bool = false
+
 @description('Generic application table list. Default parameters provision only Stage 1 configuration; tracked storage is a separate opt-in.')
 param tableNames array = []
 
@@ -93,6 +96,7 @@ module app 'function-app.bicep' = {
     environmentName: environmentName
     appSettings: concat(appSettings, dataSettings)
     testOAuthDiscoveryScope: testOAuthDiscoveryScope
+    useTestVersionedOAuthDiscovery: useTestVersionedOAuthDiscovery
     userIdentityPrincipalId: userIdentityPrincipalId
     isInteractiveDeployer: isInteractiveDeployer
   }

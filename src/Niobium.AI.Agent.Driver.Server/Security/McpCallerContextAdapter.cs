@@ -18,11 +18,15 @@ public interface ICallerContextAccessor
 /// <summary>Validates the bearer itself. Unverified X-MS-CLIENT-PRINCIPAL headers are never trusted.</summary>
 public sealed class McpCallerContextAdapter(IOptions<GatewayAuthenticationOptions> authentication,
     IOptions<AgentGatewayOptions> gateway,
-    IConfigurationManager<OpenIdConnectConfiguration> discovery) : ICallerContextAccessor
+    IConfigurationManager<OpenIdConnectConfiguration> discovery,
+    TestRegistryCallerVerification? verification = null) : ICallerContextAccessor
 {
     public async Task<CallerContext> GetAsync(ToolInvocationContext invocation, CancellationToken cancellationToken)
     {
-        if (!gateway.Value.Enabled)
+        bool enabled = gateway.Value.Enabled;
+        bool ordinaryGatewayAllowed = enabled && verification?.IsConfigured != true;
+        bool verificationListing = !enabled && verification?.AllowsListing(invocation.Name) == true;
+        if (!ordinaryGatewayAllowed && !verificationListing)
         {
             throw new GatewayException(GatewayError.GatewayDisabled);
         }

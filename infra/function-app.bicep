@@ -15,6 +15,9 @@ param appSettings array = []
 @description('Single TEST delegated scope to advertise through App Service OAuth discovery.')
 param testOAuthDiscoveryScope string = ''
 
+@description('Use the application metadata route for the approved TEST Entra profile.')
+param useTestVersionedOAuthDiscovery bool = false
+
 @description('Custom domain name bind to the container app.')
 param customDomainName string = ''
 
@@ -53,6 +56,9 @@ resource sharedManagedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities
   name: userAssignedManagedIdentityName
 }
 
+var driverTestSite = environmentName == 'test' && functionAppName == 'niobiumagents-func-test' && resourceGroup().name == 'rg-niobium-agents-test'
+var versionedTestOAuth = useTestVersionedOAuthDiscovery && driverTestSite && !empty(testOAuthDiscoveryScope)
+
 var allAppSettings = union(
     reduce(appSettings, {}, (currentObj, nextItem) => union(currentObj, {
       '${startsWith(toUpper(nextItem.name), 'KV_') ? substring(nextItem.name, 3) : nextItem.name}': startsWith(toUpper(nextItem.name), 'KV_')
@@ -69,7 +75,11 @@ var allAppSettings = union(
       APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${sharedManagedIdentity.properties.clientId};Authorization=AAD'
       AzureFunctionsJobHost__logging__logLevel__default: 'Information'
     },
-    environmentName == 'test' && !empty(testOAuthDiscoveryScope) ? {
+    // The site module merges existing settings, so set the flag in both TEST modes.
+    driverTestSite ? {
+      TestOAuthDiscovery__UseVersionedEntra: versionedTestOAuth ? 'true' : 'false'
+    } : {},
+    !versionedTestOAuth && environmentName == 'test' && !empty(testOAuthDiscoveryScope) ? {
       WEBSITE_AUTH_PRM_DEFAULT_WITH_SCOPES: testOAuthDiscoveryScope
     } : {}
 )

@@ -11,7 +11,7 @@ using Niobium.AI.Agent.Driver.Server.Security;
 namespace Niobium.AI.Agent.Driver.Server.Tools;
 
 public sealed class GatewayTools(ICallerContextAccessor callers, ListAgentsFlow list, DispatchAgentFlow dispatch,
-    IOptions<AgentGatewayOptions> settings)
+    IOptions<AgentGatewayOptions> settings, TestRegistryCallerVerification? verification = null)
 {
     public async Task<CallToolResult> ListAsync(ToolInvocationContext context, CancellationToken cancellationToken)
     {
@@ -20,6 +20,13 @@ public sealed class GatewayTools(ICallerContextAccessor callers, ListAgentsFlow 
         {
             CallerContext caller = await callers.GetAsync(context, budget.Token);
             if (context.Arguments is { Count: > 0 }) { throw new GatewayException(GatewayError.InvalidRequest); }
+            if (!settings.Value.Enabled && verification?.AllowsListing(context.Name) == true)
+            {
+                Guid authorizedRunId = verification.AuthorizeListing(caller);
+                ListAgentsResult verified = await list.VerifyEmptyRegistryAsync(caller, budget.Token);
+                verification.RecordSuccessfulListing(caller, authorizedRunId);
+                return ToolResult(verified, false);
+            }
             ListAgentsResult result = await list.ExecuteAsync(caller, budget.Token);
             return ToolResult(result, false);
         }

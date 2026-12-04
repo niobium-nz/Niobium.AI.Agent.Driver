@@ -72,6 +72,7 @@ internal sealed class MemoryRepository<T> : IRepository<T> where T : class
     public Exception? ReadFailure { get; set; }
     public Action<T>? AfterWrite { get; set; }
     public int Reads { get; private set; }
+    public int Enumerations { get; private set; }
     public int Writes { get; private set; }
     private static T Clone(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value))!;
     private static (string, string) Key(T value) =>
@@ -144,6 +145,7 @@ internal sealed class MemoryRepository<T> : IRepository<T> where T : class
         CancellationToken cancellationToken = default) => Enumerate(partitionKey, cancellationToken);
     private async IAsyncEnumerable<T> Enumerate(string? partition, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        Enumerations++;
         await Task.CompletedTask;
         foreach (T row in rows.Values.ToArray())
         {
