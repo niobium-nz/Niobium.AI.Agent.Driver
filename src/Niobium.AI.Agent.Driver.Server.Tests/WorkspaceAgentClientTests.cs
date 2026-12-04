@@ -65,14 +65,15 @@ public sealed class WorkspaceAgentClientTests
     }
 
     [TestMethod]
-    [DataRow(true, "{\"error\":{\"code\":\"insufficient_workspace_credits\",\"message\":\"private-provider-body\"}}", "InsufficientWorkspaceCredits")]
-    [DataRow(true, "{\"error\":{\"code\":\"private-provider-body\"}}", "Unclassified")]
-    [DataRow(true, "{\"error\":{\"code\":\"insufficient_workspace_credits\",\"code\":\"private-provider-body\"}}", "Unclassified")]
-    [DataRow(true, "private-provider-body", "Unclassified")]
-    [DataRow(true, null, "Unclassified")]
-    [DataRow(false, "{\"error\":{\"code\":\"insufficient_workspace_credits\"}}", null)]
-    public async Task ConflictDiagnosticsAreAllowlistedAndPreserveDefinitiveRejection(
-        bool tracked, string? body, string? expectedReason)
+    [DataRow(true, "{\"error\":{\"code\":\"insufficient_workspace_credits\",\"message\":\"private-provider-body\"}}", "InsufficientWorkspaceCredits", "insufficient_workspace_credits")]
+    [DataRow(true, "{\"error\":{\"code\":\"agent_not_runnable\",\"message\":\"private-provider-body\"}}", "Unclassified", "agent_not_runnable")]
+    [DataRow(true, "{\"error\":{\"code\":\"private-provider-body\"}}", "Unclassified", null)]
+    [DataRow(true, "{\"error\":{\"code\":\"insufficient_workspace_credits\",\"code\":\"private-provider-body\"}}", "Unclassified", null)]
+    [DataRow(true, "private-provider-body", "Unclassified", null)]
+    [DataRow(true, null, "Unclassified", null)]
+    [DataRow(false, "{\"error\":{\"code\":\"insufficient_workspace_credits\"}}", null, null)]
+    public async Task ConflictDiagnosticsCaptureOnlyMachineCodesAndPreserveDefinitiveRejection(
+        bool tracked, string? body, string? expectedReason, string? expectedCode)
     {
         using RecordingHttpHandler handler = new((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)
         { Content = body is null ? new ThrowingContent() : new StringContent(body) }));
@@ -91,7 +92,7 @@ public sealed class WorkspaceAgentClientTests
         string? diagnostic = logger.Messages.SingleOrDefault(message =>
             message.StartsWith("Workspace Agent trigger conflict ", StringComparison.Ordinal));
         if (expectedReason is null) { Assert.IsNull(diagnostic); }
-        else { Assert.IsTrue(diagnostic?.EndsWith(" " + expectedReason, StringComparison.Ordinal) == true); }
+        else { Assert.IsTrue(diagnostic?.EndsWith($" {expectedReason} {expectedCode ?? "(null)"}", StringComparison.Ordinal) == true); }
         Assert.IsFalse(string.Join('\n', logger.Messages).Contains("private-provider-body", StringComparison.Ordinal));
     }
 

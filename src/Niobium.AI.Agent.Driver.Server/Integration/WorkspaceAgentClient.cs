@@ -45,7 +45,8 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
         Stopwatch elapsed = Stopwatch.StartNew();
         bool uncertain = false, sent = false;
         string? runId = null;
-        ConflictReason? conflict = null;
+        bool providerConflict = false;
+        string? providerErrorCode = null;
         AttemptOutcome outcome = new(false, false, false, GatewayError.DeadlineExceeded);
         int attempts = 0;
         for (int attempt = 1; attempt <= options.MaxDispatchAttempts; attempt++)
@@ -93,7 +94,8 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
                 }
                 if (request.IsTrackedStart && response.StatusCode == HttpStatusCode.Conflict)
                 {
-                    conflict = await ReadConflictReasonAsync(response.Content, attemptDeadline.Token);
+                    providerConflict = true;
+                    providerErrorCode = await ReadConflictCodeAsync(response.Content, attemptDeadline.Token);
                 }
                 retryAfter = response.Headers.RetryAfter?.Delta;
                 if (retryAfter is null && response.Headers.RetryAfter?.Date is DateTimeOffset date)
@@ -122,15 +124,17 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
                 ErrorCode: GatewayError.DeadlineExceeded, RetryAdvice: RetryAdvice.RetrySameEventOnly);
         logger.LogInformation("Gateway dispatch {EventHash} {TargetAlias} {Outcome} {Attempts} {DurationMs}",
             request.IdempotencyKey, request.TargetAgent, result.DispatchState, attempts, elapsed.ElapsedMilliseconds);
-        if (conflict is ConflictReason reason)
+        if (providerConflict)
         {
-            logger.LogInformation("Workspace Agent trigger conflict {EventHash} {TargetAlias} {ConflictReason}",
-                request.IdempotencyKey, request.TargetAgent, reason);
+            ConflictReason reason = providerErrorCode == "insufficient_workspace_credits"
+                ? ConflictReason.InsufficientWorkspaceCredits : ConflictReason.Unclassified;
+            logger.LogInformation("Workspace Agent trigger conflict {EventHash} {TargetAlias} {ConflictReason} {ProviderErrorCode}",
+                request.IdempotencyKey, request.TargetAgent, reason, providerErrorCode);
         }
         return new(result, runId);
     }
 
-    private async Task<ConflictReason> ReadConflictReasonAsync(HttpContent content, CancellationToken cancellationToken)
+    private async Task<string?> ReadConflictCodeAsync(HttpContent content, CancellationToken cancellationToken)
     {
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(1));
@@ -142,9 +146,12 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
             if (root.TryGetProperty("error", out JsonElement error))
             {
                 RequireObject(error);
-                if (Text(error, "code") == "insufficient_workspace_credits")
+                // The code is a bounded machine identifier. Messages and other provider fields stay private.
+                if (Text(error, "code") is { Length: > 0 and <= 64 } code
+                    && char.IsAsciiLetterLower(code[0])
+                    && code.All(character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character) || character == '_'))
                 {
-                    return ConflictReason.InsufficientWorkspaceCredits;
+                    return code;
                 }
             }
         }
@@ -152,7 +159,7 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
         {
             // A failed diagnostic read cannot undo a definitive HTTP conflict.
         }
-        return ConflictReason.Unclassified;
+        return null;
     }
 
     private enum ConflictReason { Unclassified, InsufficientWorkspaceCredits }
