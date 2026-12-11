@@ -71,7 +71,8 @@ public enum GatewayError
     [JsonStringEnumMemberName("rate_limited")] RateLimited = 11,
     [JsonStringEnumMemberName("upstream_outcome_unknown")] UpstreamOutcomeUnknown = 12,
     [JsonStringEnumMemberName("registry_conflict")] RegistryConflict = 13,
-    [JsonStringEnumMemberName("registry_limit_exceeded")] RegistryLimitExceeded = 14
+    [JsonStringEnumMemberName("registry_limit_exceeded")] RegistryLimitExceeded = 14,
+    [JsonStringEnumMemberName("insufficient_workspace_credits")] InsufficientWorkspaceCredits = 15
 }
 
 /// <summary>Acceptance is acknowledgment of submission, never task completion.</summary>

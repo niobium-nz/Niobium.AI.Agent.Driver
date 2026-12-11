@@ -20,7 +20,7 @@ public sealed class DispatchDelay : IDispatchDelay
     public Task WaitAsync(TimeSpan delay, CancellationToken cancellationToken) => Task.Delay(delay, cancellationToken);
 }
 
-/// <summary>One retry owner, fixed origin and frozen body. Stage 1 does not read response bodies.</summary>
+/// <summary>One retry owner, fixed origin and frozen body. Accepted Stage 1 responses do not require a body.</summary>
 public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<AgentGatewayOptions> settings,
     IDispatchDelay delay, TimeProvider clock, ILogger<WorkspaceAgentClient> logger) : IWorkspaceAgentRunClient
 {
@@ -69,6 +69,12 @@ public sealed partial class WorkspaceAgentClient(HttpClient http, IOptions<Agent
                 using HttpResponseMessage response = await http.SendAsync(message,
                     HttpCompletionOption.ResponseHeadersRead, attemptDeadline.Token);
                 outcome = DispatchRetryPolicy.Classify((int)response.StatusCode);
+                if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+                {
+                    // The provider has already rejected this attempt. Optional diagnostics cannot justify another POST.
+                    outcome = outcome with { Error = await DiagnoseConflictAsync(response, request.IdempotencyKey, attemptDeadline.Token) };
+                    break;
+                }
                 if (outcome.Accepted)
                 {
                     // Acceptance is final before any optional bounded metadata read. Metadata failure NEVER retries POST.

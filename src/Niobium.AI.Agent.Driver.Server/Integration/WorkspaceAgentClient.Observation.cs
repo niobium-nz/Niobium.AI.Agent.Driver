@@ -61,9 +61,9 @@ public sealed partial class WorkspaceAgentClient
         { return new(null, ProviderObservationError.InvalidResponse); }
     }
 
-    private async Task<JsonDocument> ReadBoundedJsonAsync(HttpContent content, CancellationToken token)
+    private async Task<JsonDocument> ReadBoundedJsonAsync(HttpContent content, CancellationToken token, int maximum = 65536)
     {
-        int limit = Math.Clamp(settings.Value.MaxProviderBodyBytes, 1024, 65536);
+        int limit = Math.Clamp(settings.Value.MaxProviderBodyBytes, 1024, maximum);
         if (content.Headers.ContentLength > limit) { throw new JsonException("Metadata exceeds the safe limit."); }
         await using Stream stream = await content.ReadAsStreamAsync(token);
         byte[] bytes = new byte[limit + 1];
