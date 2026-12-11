@@ -11,7 +11,7 @@ using Niobium.AI.Agent.Driver.Server.Integration;
 namespace Niobium.AI.Agent.Driver.Server.Tests;
 
 [TestClass]
-public sealed class WorkspaceAgentClientTests
+public sealed partial class WorkspaceAgentClientTests
 {
     [TestMethod]
     [DataRow("")] [DataRow("null")] [DataRow("not-json")] [DataRow("{\"conversation_url\":null}")]

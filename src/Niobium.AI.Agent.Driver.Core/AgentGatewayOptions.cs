@@ -15,6 +15,8 @@ public sealed class AgentGatewayOptions
     public int MaxRegistryEntries { get; set; } = 256;
     public bool AllowConversationReuse { get; set; }
     public Dictionary<string, string> CredentialAliases { get; set; } = new(StringComparer.Ordinal);
+    // Enable only when operator telemetry is access-controlled. Never returned by MCP.
+    public bool EnableRestrictedProviderCorrelation { get; set; }
     public bool EnableTrackedJobs { get; set; }
     public bool EnableTrackedJobAccess { get; set; }
     public bool EnableJobMaintenance { get; set; }

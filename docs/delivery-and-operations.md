@@ -22,3 +22,27 @@ Rotate a token only within the same approved account/channel scope and trusted c
 | `outcome_unknown` | A send may have been accepted. Do not change the ID or payload for a retry and do not claim non-execution. |
 
 Correlate using the opaque event digest, target alias, outcome, attempts and duration. Do not add raw task, token, bearer, provider body or channel logging during diagnosis. There is no gateway status endpoint, result store, durable submission retry or recovery job in Stage 1. Escalate ambiguous results instead of introducing ad hoc polling/queues.
+
+### Trigger conflicts (HTTP 409)
+
+A rejected trigger is not an accepted run. Only an exact
+`error.code=insufficient_workspace_credits` in the provider's error object identifies a
+workspace-credit rejection. For that category, ask the workspace admin to review workspace
+credits and spending settings. For other 409s, check that the agent is published and its API
+channel is ready; do not conclude the balance is zero. See the
+[Workspace Agents trigger contract](https://developers.openai.com/workspace-agents/trigger-runs#errors).
+
+`dispatch_agent` returns the additive safe error code `insufficient_workspace_credits` only
+when confirmed, otherwise the existing `upstream_configuration`; both rejections require
+operator action, not another POST. A tracked start keeps the existing status wire shape:
+inspect its restricted dispatch evidence for the category. A prior uncertain attempt still
+makes the overall outcome unknown. An optional diagnostic read is limited to 4 KiB and one
+second; malformed, late or unavailable details never change a definitive conflict into a retry.
+
+The default operator event contains the opaque event hash and a finite reason, never the
+provider body or arbitrary error codes. Where the telemetry destination is confirmed to
+be access-controlled, an operator may opt into `AgentGatewayOptions__EnableRestrictedProviderCorrelation`
+for support evidence. Only then can event 1501 (`RestrictedProviderCorrelation`) contain
+a single validated upstream `x-request-id` (canonical UUID or `req_` and 32 hex digits).
+Unrecognised formats are omitted, not guessed. Never enable this in shared/public logs or
+copy restricted records into GitHub. No caller-visible response or job row contains this ID.
