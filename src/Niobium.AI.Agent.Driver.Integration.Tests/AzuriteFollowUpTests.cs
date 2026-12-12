@@ -8,6 +8,7 @@ using Niobium.AI.Agent.Driver.Core.Domains;
 using Niobium.AI.Agent.Driver.Core.Entities;
 using Niobium.AI.Agent.Driver.Core.Flows;
 using Niobium.AI.Agent.Driver.Core.Jobs;
+using Niobium.AI.Agent.Driver.Server.Integration;
 using Niobium.AI.Agent.Driver.Server.Security;
 using Niobium.Database.StorageTable;
 using System.Text.Json;
@@ -26,7 +27,9 @@ public sealed class AzuriteFollowUpTests
         await service.CreateTableAsync(table, token);
         try
         {
-            CloudTableRepository<AgentJob> repository = new(new LocalFactory(service), NullLogger<CloudTableRepository<AgentJob>>.Instance) { TableName = table };
+            LocalFactory factory = new(service);
+            CloudTableRepository<AgentJob> repository = new(factory, NullLogger<CloudTableRepository<AgentJob>>.Instance) { TableName = table };
+            TableJobMaintenanceIndex index = new(factory, table);
             CallerContext owner = CallerContext.FromValidatedClaims("adapter-followup", "issuer", "tenant", "owner", "client", true);
             CallerContext writer = CallerContext.FromValidatedClaims("adapter-followup", "issuer", "tenant", "writer", "client-b", true);
             DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -52,7 +55,7 @@ public sealed class AzuriteFollowUpTests
                 ParentCredentialAlias = "synthetic-token", ParentConversationKey = "actual-synthetic-parent", ContinuationExpiresUtc = now.AddDays(2)
             };
             AgentJobDomain Domain()
-            { AgentJobDomain domain = new(new(() => repository), []); domain.Initialize(intended.WorkspaceShard, id); return domain; }
+            { AgentJobDomain domain = new(new(() => repository), [], index); domain.Initialize(intended.WorkspaceShard, id); return domain; }
             await Domain().RegisterAsync(intended, token);
             AgentJob dispatch = (await Domain().ClaimDispatchAsync(Guid.NewGuid().ToString("N"), now, 60, token))!;
             SubmitJobResultRequest completion = new() { JobId = id, CompletionCapability = capabilities.Issue(intended), Outcome = JobOutcome.Succeeded,
@@ -66,11 +69,13 @@ public sealed class AzuriteFollowUpTests
             Assert.AreEqual(1, continuations.Count(c => c is not null)); AgentJob notification = continuations.Single(c => c is not null)!;
             AgentJob?[] polls = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ => Domain().ClaimObservationAsync(Guid.NewGuid().ToString("N"), now, token)));
             Assert.AreEqual(1, polls.Count(c => c is not null)); AgentJob poll = polls.Single(c => c is not null)!;
+            Assert.AreEqual(now.AddMinutes(1), poll.MaintenanceDueUtc);
             await Task.WhenAll(Domain().RecordContinuationAsync(notification, new("parent-v1", "event", DispatchState.Accepted), now, token),
                 Domain().RecordObservationAsync(poll, new(JobProviderState.Completed), now, token));
             AgentJob done = (await Domain().ReadCurrentAsync(token))!;
             Assert.AreEqual("completed", done.Status().ProviderState); Assert.AreEqual("accepted", done.Status().ContinuationState);
             Assert.AreEqual(stored.ResultHash, done.ResultHash);
+            Assert.AreEqual(now.AddDays(30), done.MaintenanceDueUtc);
             AgentJob purged = await Domain().MaintainAsync(now.AddDays(31), 30, token);
             Assert.AreEqual(JobResultState.Purged, purged.Status().ResultState);
             TableEntity raw = (await service.GetTableClient(table).GetEntityAsync<TableEntity>(intended.WorkspaceShard, id, cancellationToken: token)).Value;

@@ -12,13 +12,13 @@ public sealed class AgentMaintenanceDomain(Lazy<IRepository<AgentMaintenance>> r
     public async Task<AgentMaintenance?> ClaimAsync(string workspace, string owner, DateTimeOffset now, CancellationToken token)
     {
         CheckInitialized();
-        if (!IdentifierRules.IsAlias(workspace) || workspace != PartitionKey || RowKey != "jobs-v1"
+        if (!IdentifierRules.IsAlias(workspace) || workspace != PartitionKey || !IsSweepName(RowKey)
             || !Guid.TryParseExact(owner, "N", out _)) { throw new JobException(JobError.InvalidRequest); }
         for (int attempt = 0; attempt < 4; attempt++)
         {
             AgentMaintenance? current = await ReadAsync(token);
             if (current?.LeaseOwner is not null && current.LeaseUntilUtc > now) { return null; }
-            AgentMaintenance next = (current ?? new() { WorkspaceKey = workspace }) with
+            AgentMaintenance next = (current ?? new() { WorkspaceKey = workspace, SweepName = RowKey }) with
             { LeaseOwner = owner, LeaseUntilUtc = now.AddSeconds(90), Generation = checked((current?.Generation ?? 0) + 1) };
             AgentMaintenance? saved = await SaveConditionalAsync(next, current is null, token);
             if (saved is not null) { return saved; }
@@ -30,7 +30,8 @@ public sealed class AgentMaintenanceDomain(Lazy<IRepository<AgentMaintenance>> r
     {
         CheckInitialized();
         Validate(claim);
-        if (claim.WorkspaceKey != PartitionKey) { throw new JobException(JobError.InvalidRequest); }
+        if (claim.WorkspaceKey != PartitionKey || claim.SweepName != AgentMaintenance.LegacySweep || RowKey != claim.SweepName)
+        { throw new JobException(JobError.InvalidRequest); }
         return jobs.Value.GetAsync(claim.WorkspaceKey + ":" + claim.Shard.ToString("x", System.Globalization.CultureInfo.InvariantCulture),
             1, claim.Cursor, cancellationToken: token);
     }
@@ -40,7 +41,8 @@ public sealed class AgentMaintenanceDomain(Lazy<IRepository<AgentMaintenance>> r
     {
         AgentMaintenance? current = await ReadAsync(token);
         if (current is null || current.LeaseOwner != claim.LeaseOwner || current.Generation != claim.Generation
-            || current.LeaseUntilUtc is null || current.LeaseUntilUtc <= now || claim.WorkspaceKey != current.WorkspaceKey)
+            || current.LeaseUntilUtc is null || current.LeaseUntilUtc <= now || claim.WorkspaceKey != current.WorkspaceKey
+            || claim.SweepName != current.SweepName)
         { return null; }
         AgentMaintenance next = release
             ? current with { LeaseOwner = null, LeaseUntilUtc = null }
@@ -63,11 +65,13 @@ public sealed class AgentMaintenanceDomain(Lazy<IRepository<AgentMaintenance>> r
 
     private static void Validate(AgentMaintenance row)
     {
-        if (row.Version != 1 || !IdentifierRules.IsAlias(row.WorkspaceKey) || row.SweepName != "jobs-v1"
+        if (row.Version != 1 || !IdentifierRules.IsAlias(row.WorkspaceKey) || !IsSweepName(row.SweepName)
             || row.Shard is < 0 or > 15 || row.Generation < 0 || row.Cursor?.Length > 24000
             || (row.LeaseOwner is not null && !Guid.TryParseExact(row.LeaseOwner, "N", out _)))
         { throw new JobException(JobError.ConfigurationUnavailable); }
     }
+
+    private static bool IsSweepName(string value) => value is AgentMaintenance.LegacySweep or AgentMaintenance.DueSweep or AgentMaintenance.BackfillSweep;
 
     private async Task<AgentMaintenance?> SaveConditionalAsync(AgentMaintenance next, bool create, CancellationToken token)
     {

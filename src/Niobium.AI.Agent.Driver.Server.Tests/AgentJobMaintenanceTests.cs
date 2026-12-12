@@ -126,4 +126,23 @@ public sealed class AgentJobMaintenanceTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => canceled.Maintenance.ExecuteAsync(source.Token));
         Assert.AreEqual(0, canceled.Provider.Calls.Count);
     }
+
+    [TestMethod]
+    public async Task ExpiredObservationClearsItsDueWorkWhileTheResultRemainsAvailable()
+    {
+        AgentJobFixture f = new();
+        AgentJob intended = f.Intent() with { Version = 2, ObserveProviderRun = true };
+        AgentJobDomain domain = f.Domain(intended.JobId);
+        AgentJob registered = await domain.RegisterAsync(intended, default);
+        AgentJob claim = (await domain.ClaimDispatchAsync(Guid.NewGuid().ToString("N"), f.Clock.Now, 60, default))!;
+        await domain.RecordDispatchAsync(claim, new(intended.TargetAgent, intended.HandoffId, DispatchState.Accepted),
+            f.Clock.Now, default, "apirun_expired");
+        await domain.SubmitAsync(f.Writer, f.Completion(registered), f.Capabilities, f.Settings, f.Clock.Now, default);
+        f.Clock.Now = registered.CapabilityExpiresUtc;
+        AgentJob maintained = await domain.MaintainAsync(f.Clock.Now, f.Settings.PayloadRetentionDays, default);
+        Assert.AreEqual(registered.CapabilityExpiresUtc, maintained.NextPollUtc);
+        Assert.AreEqual(JobResultState.Available, maintained.Status().ResultState);
+        Assert.AreEqual("unobserved", maintained.Status().ProviderState);
+        Assert.IsNull(await domain.ClaimObservationAsync(Guid.NewGuid().ToString("N"), f.Clock.Now, default));
+    }
 }
