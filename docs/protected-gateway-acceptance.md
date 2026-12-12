@@ -2,6 +2,19 @@
 
 `scripts/probe_gateway_auth.py` checks protected ingress and read-only native MCP behavior. Run it against an explicitly approved TEST origin in the protected acceptance window. Use the [live acceptance runbook](live-acceptance-runbook.md) for the separate interactive OAuth and trusted health transition.
 
+## Deployed TEST while execution is disabled
+
+Keep the ordinary TEST execution settings and maintenance timer off. Read the Function App's default HTTPS origin from Azure Resource Manager for `niobiumagents-func-test` in `rg-niobium-agents-test`. Match the expected SHA to the approved TEST deployment. Use an approved delegated TEST bearer and a separate app-only health verifier bearer from the operator credential mechanism. For the dual-gate endpoint also load the approved native MCP key.
+
+```sh
+python scripts/probe_gateway_auth.py --origin "$APPROVED_TEST_ORIGIN" \
+  --commit "$EXPECTED_DEPLOYED_SHA" --ingress-only dual-gate
+```
+
+Select `--ingress-only oauth-only` for an endpoint with an approved OAuth-only configuration. The probe first requires authorized health for the exact commit and anonymous health denial. It checks native MCP bearer protection, the key requirement in dual-gate mode, initialization and the complete six-tool `tools/list` response. A second authorized health request checks that the expected commit is still deployed. This uses only MCP protocol discovery and makes zero tool calls.
+
+Save the sanitized JSON with the TEST run URL and the confirmed execution settings. Missing credentials yield `BLOCKED`. A failed initial health check leaves MCP `NOT RUN`. A wrong or changed deployment and a failed or incomplete discovery cannot establish MCP acceptance. Use the full operator probe below for the delegated caller and registry checks, and record interactive OAuth and live provider evidence in their respective runbook gates.
+
 ## Operator inputs
 
 Supply an exact deployed commit and one approved HTTPS origin. Credentials are read only from the process environment, not command-line arguments, files in this repository, URLs or output. Obtain the delegated test tokens using the tenant's reviewed process; do not paste tokens into a PR or chat.
@@ -34,4 +47,4 @@ Record a sanitized actual ChatGPT connection session proving resource/authorizat
 
 Only after those checks and approved Table/RBAC/Key Vault inputs, publish harmless test A/B agents with explicitly approved tools and destinations. Test store-only A-to-B-to-result retrieval first; then separately test notification into an operator-bound parent API conversation. Neither this probe nor a passing health endpoint starts those trials. Workspace publication, permission changes, test credentials and authorization for billable handoffs remain operator-owned inputs.
 
-Production verification remains GET-only. The opt-in `read-only-deployment.py --require-authentication` mode checks both authorized exact-commit health and anonymous denial. The trusted pipeline currently invokes scaffold mode. Coordinate the reviewed workflow and identity transition before mandatory authentication covers every path. [Live acceptance runbook](live-acceptance-runbook.md#gate-1---oauth-and-authenticated-health)
+Production verification remains GET-only. The `read-only-deployment.py --require-authentication` mode checks authorized exact-commit health and anonymous denial. The trusted TEST pipeline selects its health mode through the approved `TEST_HEALTH_AUTH_MODE` environment setting. [Live acceptance runbook](live-acceptance-runbook.md#gate-1---oauth-and-authenticated-health)

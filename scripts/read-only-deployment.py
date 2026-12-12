@@ -1,5 +1,6 @@
 """Verify deployed health and the ordinary GitHub TEST execution settings."""
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -114,7 +115,9 @@ def main():
     args = parser.parse_args()
     expected = os.environ.get("READONLY_EXPECTED_COMMIT", "")
     commit_check = {"check": "deployed_commit", "passed": False}
-    report = {"commit": expected, "checks": [commit_check], "success": False}
+    report = {"evidence": "deployed_health_and_settings", "commit": expected, "checks": [commit_check], "success": False,
+              "checked_at_utc": datetime.now(timezone.utc).isoformat(), "deployed_mcp_ingress": "NOT RUN",
+              "live_provider_execution": "NOT RUN"}
     if args.require_authentication:
         report["mode"] = "authenticated"
     try:

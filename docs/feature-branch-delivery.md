@@ -12,6 +12,15 @@ The privileged readiness workflow executes from immutable `main`. It verifies th
 
 PR #4 changed `.github/workflows/azure-deploy.yml` and `azure.yaml`. That caused the unchanged main controller's pipeline-identity check to reject it even after deployment passed. The feature-branch correction restores both files to their reviewed main blobs. `scripts/check-coverage.py`, `scripts/test-resources.py`, `scripts/delivery-policy.cjs` and the readiness workflow are unchanged. There is no fabricated status, weakened check, protection bypass or direct main write.
 
+## Evidence by environment
+
+| Evidence | Where to verify it |
+| --- | --- |
+| Local or emulated integration | `local-test-evidence-<sha>`. Includes native MCP traffic to the loopback Functions host and storage tests backed by Azurite. |
+| Deployed health and settings | Candidate and trusted TEST `health.json` reports. The candidate `Deployment.Tests` run validates the exact SHA and passing health and settings evidence from its workflow step. The trusted runner repeats deployed health and settings against the candidate using the harness from `main`. |
+| Deployed MCP ingress | The separate [TEST deployment probe](protected-gateway-acceptance.md#deployed-test-while-execution-is-disabled) requires approved credentials, checks the deployed SHA and uses MCP discovery without invoking tools. Routine CI reports this evidence as `NOT RUN`. |
+| Live provider execution | The approved [live TEST gates](live-acceptance-runbook.md) record workspace billing preflight and attempted and observed outcomes separately. Routine CI reports this evidence as `NOT RUN`. |
+
 ## Self-contained integration dependencies
 
 `IntegrationHostFixture` now owns its local services in the standard integration assembly. This makes the unchanged CI integration command and the unchanged azd prepackage `dotnet test --solution` command both work without assuming that another runner left Azurite running.

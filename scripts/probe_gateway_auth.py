@@ -16,11 +16,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable
 
 LIMIT = 65536
 PROTOCOL = "2025-06-18"
 MCP_PATH = "/runtime/webhooks/mcp"
+TEST_HOST = r"niobiumagents-func-test(?:-[a-z0-9]+)?(?:\.[a-z0-9-]+)*\.azurewebsites\.net"
+PROTOCOL_HEADERS = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "niobium-readonly-auth-probe", "version": "1"}}}
 TOOL_FIELDS = {
     "list_agents": set(),
     "dispatch_agent": {"target_agent", "handoff_id", "input", "conversation_key"},
@@ -188,6 +193,83 @@ def tool_discovery_passed(tools: object) -> bool:
     return names == TOOL_FIELDS.keys()
 
 
+def discover_tools(send: Callable, headers: dict[str, str]) -> bool:
+    ready = send("POST", MCP_PATH, headers, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    if ready.status not in (200, 202, 204):
+        raise ProbeError("initialization_failed")
+    response = send("POST", MCP_PATH, headers, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    discovery = parse_rpc(response.body, 2) if response.status == 200 else {}
+    return discovery.get("nextCursor") is None and tool_discovery_passed(discovery.get("tools"))
+
+
+def ready_commit(response: Response) -> str | None:
+    if response.status != 200 or len(response.body) > LIMIT:
+        return None
+    try:
+        value = json.loads(response.body)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or value.get("status") != "ready":
+        return None
+    commit = value.get("commit")
+    return commit if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit) else None
+
+
+def run_ingress_probe(origin: str, expected_commit: str, bearer: str, *, ingress: str,
+                      health_bearer: str, mcp_system_key: str | None = None,
+                      transport: Callable | None = None) -> dict:
+    """Check deployed TEST discovery with execution flags off and no tool invocations."""
+    origin = validate_origin(origin)
+    if not re.fullmatch(TEST_HOST, urllib.parse.urlsplit(origin).hostname or ""):
+        raise ProbeError("expected_test_origin")
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_commit):
+        raise ProbeError("invalid_commit")
+    if ingress not in ("dual-gate", "oauth-only"):
+        raise ProbeError("invalid_ingress_mode")
+    required = {"delegated_test_token": bearer, "health_verifier_token": health_bearer}
+    if ingress == "dual-gate":
+        required["native_mcp_key"] = mcp_system_key
+    missing = [name for name, value in required.items() if not value]
+    report = {"evidence": "deployed_mcp_ingress", "status": "BLOCKED" if missing else "FAIL", "environment": "test",
+              "commit": expected_commit, "ingress": ingress, "checked_at_utc": datetime.now(timezone.utc).isoformat(),
+              "missing": missing, "checks": {}, "deployed_health": "NOT RUN", "live_provider_execution": "NOT RUN"}
+    if missing:
+        return report
+
+    headers = PROTOCOL_HEADERS | {"Authorization": "Bearer " + credential(bearer)}
+    health_headers = {"Authorization": "Bearer " + credential(health_bearer)}
+    if headers["Authorization"] == health_headers["Authorization"]:
+        raise ProbeError("health_and_mcp_credentials_must_differ")
+    without_bearer = PROTOCOL_HEADERS.copy()
+    if ingress == "dual-gate":
+        without_bearer["x-functions-key"] = headers["x-functions-key"] = credential(mcp_system_key or "")
+    send = transport if transport is not None else Transport(origin)
+    checks = report["checks"]
+    report["deployed_health"] = "FAIL"
+    report["status"] = "NOT RUN"
+    try:
+        report["commit_before"] = ready_commit(send("GET", "/health", health_headers))
+        checks["health_requires_authentication"] = send("GET", "/health", {}).status in (401, 403)
+        report["deployed_health"] = ("PASS" if report["commit_before"] == expected_commit
+                                     and checks["health_requires_authentication"] else "FAIL")
+        if report["deployed_health"] != "PASS":
+            return report
+        report["status"] = "FAIL"
+        checks["mcp_requires_bearer"] = send("POST", MCP_PATH, without_bearer, INITIALIZE).status in (401, 403)
+        if ingress == "dual-gate":
+            keyless = send("POST", MCP_PATH, PROTOCOL_HEADERS | {"Authorization": headers["Authorization"]}, INITIALIZE)
+            checks["mcp_requires_native_key"] = keyless.status in (401, 403)
+        context = session_headers(headers, send("POST", MCP_PATH, headers, INITIALIZE))
+        checks["authenticated_initialize"] = True
+        checks["authenticated_tool_discovery"] = discover_tools(send, context)
+        report["commit_after"] = ready_commit(send("GET", "/health", health_headers))
+        checks["same_exact_commit_after_discovery"] = report["commit_after"] == expected_commit
+        report["status"] = "PASS" if all(checks.values()) else "FAIL"
+    except ProbeError:
+        report["reason"] = "invalid_or_unavailable_response"
+    return report
+
+
 def text_matches_structured(result: dict, structured: dict) -> bool:
     content = result.get("content")
     if not isinstance(content, list):
@@ -211,36 +293,29 @@ def run_probe(origin: str, expected_commit: str, bearer: str, *,
     send = transport if transport is not None else Transport(origin)
     checks: dict[str, bool] = {}
     skipped: list[str] = []
-    protocol_headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-    base = protocol_headers.copy()
+    base = PROTOCOL_HEADERS.copy()
     if mcp_system_key is not None:
         base["x-functions-key"] = credential(mcp_system_key)
     health_authorization = "Bearer " + (credential(health_bearer) if health_bearer is not None else bearer)
-    initialize = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "niobium-readonly-auth-probe", "version": "1"}}}
     for name, extra in (
         ("missing_bearer_denied", {}),
         ("spoofed_principal_denied", {"X-MS-CLIENT-PRINCIPAL": "eyJjbGFpbXMiOltdfQ==", "X-MS-CLIENT-PRINCIPAL-ID": "synthetic-spoof"}),
         ("malformed_bearer_denied", {"Authorization": "Bearer intentionally-invalid"}),
     ):
-        checks[name] = send("POST", MCP_PATH, base | extra, initialize).status in (401, 403)
+        checks[name] = send("POST", MCP_PATH, base | extra, INITIALIZE).status in (401, 403)
     for category in NEGATIVE_TOKEN_ENV:
         value = (invalid_tokens or {}).get(category)
         if value is None:
             skipped.append(category + "_token_denied")
         else:
-            checks[category + "_token_denied"] = token_denied(send, base, initialize, value)
+            checks[category + "_token_denied"] = token_denied(send, base, INITIALIZE, value)
     checks["health_requires_authentication"] = send("GET", "/health", {}).status in (401, 403)
     health = send("GET", "/health", {"Authorization": health_authorization})
-    try:
-        value = json.loads(health.body) if health.status == 200 and len(health.body) <= LIMIT else {}
-        checks["authenticated_exact_commit"] = value.get("status") == "ready" and value.get("commit") == expected_commit
-    except (ValueError, AttributeError):
-        checks["authenticated_exact_commit"] = False
+    checks["authenticated_exact_commit"] = ready_commit(health) == expected_commit
     if health_bearer is None:
         skipped.append("health_verifier_mcp_denied")
     else:
-        checks["health_verifier_mcp_denied"] = token_denied(send, base, initialize, health_bearer)
+        checks["health_verifier_mcp_denied"] = token_denied(send, base, INITIALIZE, health_bearer)
     cors = send("OPTIONS", MCP_PATH, {"Origin": "https://untrusted.invalid", "Access-Control-Request-Method": "POST",
                 "Access-Control-Request-Headers": "authorization, content-type"})
     checks["untrusted_browser_origin_not_allowed"] = (
@@ -248,9 +323,9 @@ def run_probe(origin: str, expected_commit: str, bearer: str, *,
         and cors.headers.get("access-control-allow-credentials", "").lower() != "true")
     delegated_authorization = {"Authorization": "Bearer " + bearer}
     if mcp_system_key is not None:
-        no_key = send("POST", MCP_PATH, protocol_headers | delegated_authorization, initialize)
+        no_key = send("POST", MCP_PATH, PROTOCOL_HEADERS | delegated_authorization, INITIALIZE)
         checks["missing_native_mcp_key_denied"] = no_key.status in (401, 403)
-    response = send("POST", MCP_PATH, base | delegated_authorization, initialize)
+    response = send("POST", MCP_PATH, base | delegated_authorization, INITIALIZE)
     checks["authenticated_initialize"] = False
     checks["authenticated_tool_discovery"] = False
     checks["validated_caller_can_list_agents"] = False
@@ -261,13 +336,7 @@ def run_probe(origin: str, expected_commit: str, bearer: str, *,
         context = session_headers(base | delegated_authorization, response)
         checks["authenticated_initialize"] = True
         session_id_issued = "Mcp-Session-Id" in context
-        ready = send("POST", MCP_PATH, context, {"jsonrpc": "2.0", "method": "notifications/initialized"})
-        if ready.status not in (200, 202, 204):
-            raise ProbeError("initialization_failed")
-        discovered = send("POST", MCP_PATH, context, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-        discovery = parse_rpc(discovered.body, 2) if discovered.status == 200 else {}
-        checks["authenticated_tool_discovery"] = (discovery.get("nextCursor") is None
-            and tool_discovery_passed(discovery.get("tools")))
+        checks["authenticated_tool_discovery"] = discover_tools(send, context)
         listing = list_agents(send, context, 3)
         data = parse_rpc(listing.body, 3) if listing.status == 200 else {}
         structured = data.get("structuredContent", {})
@@ -288,12 +357,25 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", required=True, help="One approved test HTTPS origin, without a path or credentials.")
     parser.add_argument("--commit", required=True, help="Expected forty-character deployed commit SHA.")
+    parser.add_argument("--ingress-only", choices=("dual-gate", "oauth-only"),
+                        help="Check native MCP discovery on the default TEST host without calling any tools.")
     args = parser.parse_args()
+    bearer = os.environ.get("GATEWAY_TEST_ACCESS_TOKEN", "")
+    health_bearer = os.environ.get("GATEWAY_TEST_HEALTH_ACCESS_TOKEN")
+    system_key = os.environ.get("GATEWAY_TEST_MCP_SYSTEM_KEY")
+    if args.ingress_only:
+        try:
+            result = run_ingress_probe(args.origin, args.commit, bearer, ingress=args.ingress_only,
+                                       health_bearer=health_bearer or "", mcp_system_key=system_key)
+        except (ProbeError, ValueError):
+            result = {"evidence": "deployed_mcp_ingress", "status": "FAIL", "reason": "invalid_probe_input",
+                      "deployed_health": "NOT RUN", "live_provider_execution": "NOT RUN"}
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["status"] == "PASS" else 1
     try:
         invalid = {category: os.environ[name] for category, name in NEGATIVE_TOKEN_ENV.items() if os.environ.get(name)}
-        result = run_probe(args.origin, args.commit, os.environ.get("GATEWAY_TEST_ACCESS_TOKEN", ""),
-                           invalid_tokens=invalid, mcp_system_key=os.environ.get("GATEWAY_TEST_MCP_SYSTEM_KEY"),
-                           health_bearer=os.environ.get("GATEWAY_TEST_HEALTH_ACCESS_TOKEN"))
+        result = run_probe(args.origin, args.commit, bearer, invalid_tokens=invalid, mcp_system_key=system_key,
+                           health_bearer=health_bearer)
     except Exception:
         result = {"success": False, "error": "probe_failed_without_private_details"}
     print(json.dumps(result, sort_keys=True))
