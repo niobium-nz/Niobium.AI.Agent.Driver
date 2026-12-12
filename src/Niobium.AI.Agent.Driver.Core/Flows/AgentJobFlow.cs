@@ -23,11 +23,7 @@ public sealed class AgentJobFlow(
         TrackedJobOptions jobOptions = settings.Value;
         string json = JobWire.CanonicalRequest(request, options);
         AgentRegistration target = await AuthorizeAsync(caller, request.TargetAgent, false, cancellationToken);
-        _ = TriggerEnvelopeWriter.ValidateInput(new()
-        { TargetAgent = request.TargetAgent, HandoffId = request.HandoffId, Input = request.Input, ConversationKey = request.ConversationKey },
-            Math.Min(options.MaxInputBytes, target.MaxInputBytes));
-        if (request.ConversationKey is not null && (!options.AllowConversationReuse || !target.AllowConversationReuse))
-        { throw new GatewayException(GatewayError.Forbidden); }
+        RequireInputAndConversationPolicy(request, options, target);
         string id = AgentJob.Identity(caller, request.TargetAgent, request.HandoffId, jobOptions.IdentityKey);
         DateTimeOffset now = DateTimeOffset.FromUnixTimeSeconds(clock.GetUtcNow().ToUnixTimeSeconds());
         AgentJob intended = new()
@@ -93,14 +89,18 @@ public sealed class AgentJobFlow(
         RequireAccess(owner, true);
         AgentJobDomain domain = await DomainAsync(snapshot.WorkspaceKey, snapshot.JobId, cancellationToken);
         AgentJob current = await domain.ReadCurrentAsync(cancellationToken) ?? throw new JobException(JobError.JobUnavailable);
-        if (current.DispatchStateCode != (int)JobDispatchState.Registered || current.ResultStateCode != (int)JobResultState.Pending
-            || current.FirstAttemptUtc is not null || current.Attempts != 0 || clock.GetUtcNow() >= current.ResultDeadlineUtc)
+        if (!current.IsUnsentRegistration() || clock.GetUtcNow() >= current.ResultDeadlineUtc)
         { return current; }
         AgentRegistration target = await AuthorizeAsync(owner, current.TargetAgent, false, cancellationToken);
         RequireBinding(current, target);
-        PreparedDispatch prepared = JobWire.Prepare(current, capabilities, gateway.Value.MaxProviderBodyBytes);
-        string credential = gateway.Value.CredentialAliases[current.CredentialAlias];
-        bool observe = current.ObserveProviderRun && gateway.Value.EnableProviderRunPolling;
+        AgentGatewayOptions options = gateway.Value;
+        StartAgentJobRequest request = JobWire.ReadRequest(current);
+        try { RequireInputAndConversationPolicy(request, options, target); }
+        catch (GatewayException error) when (error.Code is GatewayError.InputTooLarge or GatewayError.Forbidden)
+        { return await domain.RejectUnsentAsync(current, error.Code, cancellationToken); }
+        PreparedDispatch prepared = JobWire.Prepare(current, request, capabilities, options.MaxProviderBodyBytes);
+        string credential = options.CredentialAliases[current.CredentialAlias];
+        bool observe = current.ObserveProviderRun && options.EnableProviderRunPolling;
         if (observe && client is not IWorkspaceAgentRunClient) { throw new JobException(JobError.ConfigurationUnavailable); }
         AgentJob? claim = await domain.ClaimDispatchAsync(Guid.NewGuid().ToString("N"), clock.GetUtcNow(),
             settings.Value.DispatchLeaseSeconds, cancellationToken);
@@ -141,5 +141,15 @@ public sealed class AgentJobFlow(
         if (job.ApiChannelId != target.ApiChannelId || job.CredentialAlias != target.CredentialAlias
             || job.ResultSchema != target.ResultSchema || job.ResultWriterPrincipalKey != target.ResultWriterPrincipalKey)
         { throw new JobException(JobError.JobUnavailable); }
+    }
+
+    private static void RequireInputAndConversationPolicy(StartAgentJobRequest request, AgentGatewayOptions options,
+        AgentRegistration target)
+    {
+        _ = TriggerEnvelopeWriter.ValidateInput(new()
+        { TargetAgent = request.TargetAgent, HandoffId = request.HandoffId, Input = request.Input, ConversationKey = request.ConversationKey },
+            Math.Min(options.MaxInputBytes, target.MaxInputBytes));
+        if (request.ConversationKey is not null && (!options.AllowConversationReuse || !target.AllowConversationReuse))
+        { throw new GatewayException(GatewayError.Forbidden); }
     }
 }

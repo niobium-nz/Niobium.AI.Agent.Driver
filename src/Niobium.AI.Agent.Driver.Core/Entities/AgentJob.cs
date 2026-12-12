@@ -71,6 +71,9 @@ public sealed partial record AgentJob
     public static bool IsPrincipal(string? value) => value is { Length: 43 }
         && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
+    internal bool IsUnsentRegistration() => DispatchStateCode == (int)JobDispatchState.Registered
+        && ResultStateCode == (int)JobResultState.Pending && FirstAttemptUtc is null && Attempts == 0;
+
     public AgentJobStatus Status() => new(JobId, TargetAgent, HandoffId,
         (JobDispatchState)DispatchStateCode, (JobResultState)ResultStateCode, ResultSchema, CreatedUtc, ResultDeadlineUtc,
         JobFollowUp.ProviderName(ProviderStateCode), JobFollowUp.ContinuationName(ContinuationStateCode));

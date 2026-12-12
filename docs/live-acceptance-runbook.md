@@ -9,6 +9,18 @@ Follow the gates in order on TEST. Use the [owner configuration guide](live-owne
 - Record the scope, rollback owner, change window, maximum logical scenarios, total trigger attempts, cost ceiling, permitted same-event retries and stop conditions. Include initial A execution, B attempts and later A notification separately. Account for timer work already queued before enabling maintenance.
 - Load short-lived credentials from the approved secret mechanism into the test process environment. Preserve the separation between delegated caller, app-only health verifier, runtime managed identity, upstream Workspace Agent API token, and job signing keys. [Security boundary](security.md)
 
+### Workspace Agent billing preflight
+
+Complete this preflight before each approved live TEST phase that can trigger a Workspace Agent.
+
+1. Verify in the intended workspace that the reviewed agent revision is published with an API channel. Check that the configured channel and the Workspace Agent API token belong to that same workspace. Confirm the resolved token reference through the approved secret mechanism.
+2. Have the workspace billing owner confirm that the workspace supports billable API triggers, shared workspace credits are available, and workspace spending settings permit the approved attempt and cost ceiling. Use that workspace balance for the check. A seat's included allowance and OpenAI API Platform credits do not fund these runs. [Workspace Agents billing](https://help.openai.com/en/articles/20001143-chatgpt-workspace-agents-for-enterprise-and-business)
+3. Record the workspace alias, published revision, planned attempts, approved cost ceiling, billing owner's confirmation, timestamp and deployed commit. Keep the balance, credential and channel details in the restricted operator record.
+
+Mark live acceptance **BLOCKED** if credit or spending approval cannot be confirmed, or if the provider explicitly refuses the trigger with `insufficient_workspace_credits`. Stop the live trial at that point. Record the phase, timestamp, commit, HTTP status, safe error category and stable event hash. Keep the provider request ID in the restricted record when approved provider correlation is available. Send Support those references through the approved support channel and retain the original dispatch disposition. A credit purchase or spending change requires the workspace owner's separate approval. Any later trial follows the approved retry policy and preserves deduplication.
+
+Run the standard local and CI suites with the provider stub. Keep the live provider trial opt-in and record its acceptance outcome separately.
+
 ## Gate 1 - OAuth and authenticated health
 
 Resolve the actual connection details from the approved ChatGPT workspace and Entra tenant. Capture the canonical MCP resource, protected resource and authorization-server metadata, the unauthenticated OAuth challenge, registration mode, actual client ID and redirect, code flow with PKCE, consent, token audience and delegated scope, and a real refresh or reconnect. Preserve the gateway's exact issuer and audience, delegated claims, and allowed-client checks. Entra requires a preconfigured client where dynamic registration is unavailable. Azure App Service protected resource metadata support is in preview. [ChatGPT OAuth](https://developers.openai.com/plugins/build/auth) · [Azure built-in MCP authorization](https://learn.microsoft.com/en-us/azure/app-service/configure-authentication-mcp)

@@ -66,8 +66,7 @@ public sealed partial class AgentJobDomain(Lazy<IRepository<AgentJob>> repositor
         for (int attempt = 0; attempt < 4; attempt++)
         {
             AgentJob current = await ReadCurrentAsync(cancellationToken) ?? throw new JobException(JobError.JobUnavailable);
-            if (current.DispatchStateCode != (int)JobDispatchState.Registered || current.ResultStateCode != (int)JobResultState.Pending
-                || current.FirstAttemptUtc is not null || current.Attempts != 0 || now >= current.ResultDeadlineUtc)
+            if (!current.IsUnsentRegistration() || now >= current.ResultDeadlineUtc)
             { return null; }
             AgentJob next = current with
             {
@@ -79,6 +78,23 @@ public sealed partial class AgentJobDomain(Lazy<IRepository<AgentJob>> repositor
             if (claimed is not null) { return claimed; }
         }
         throw new JobException(JobError.StorageConflict);
+    }
+
+    internal async Task<AgentJob> RejectUnsentAsync(AgentJob validated, GatewayError error, CancellationToken cancellationToken)
+    {
+        CheckInitialized();
+        if (validated.WorkspaceShard != PartitionKey || validated.JobId != RowKey || !validated.IsUnsentRegistration())
+        { throw new JobException(JobError.InvalidRequest); }
+        AgentJob? saved = await TryPersistAsync(validated with
+        {
+            DispatchStateCode = (int)JobDispatchState.Rejected,
+            LastErrorCode = (int)error
+        }, false, cancellationToken);
+        if (saved is not null) { return saved; }
+
+        AgentJob observed = await ReadCurrentAsync(cancellationToken) ?? throw new JobException(JobError.JobUnavailable);
+        if (observed.IsUnsentRegistration()) { throw new JobException(JobError.StorageConflict); }
+        return observed;
     }
 
     public async Task<AgentJob> RecordDispatchAsync(AgentJob claim, DispatchAgentResult outcome, DateTimeOffset now,
