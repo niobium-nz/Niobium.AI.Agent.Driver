@@ -139,6 +139,9 @@ class DeployedHealthTests(unittest.TestCase):
                 self.assertEqual(read_flags, check_flags.called)
                 self.assertEqual(2 if read_flags else 1, len(result["checks"]))
                 self.assertEqual(success, result["success"])
+                self.assertEqual("deployed_health_and_settings", result["evidence"])
+                self.assertEqual("NOT RUN", result["deployed_mcp_ingress"])
+                self.assertEqual("NOT RUN", result["live_provider_execution"])
 
     def test_origin_is_read_from_the_named_function_in_each_environment(self):
         for environment in ("test", "prod"):
