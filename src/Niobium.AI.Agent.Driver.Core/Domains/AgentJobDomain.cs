@@ -6,7 +6,8 @@ namespace Niobium.AI.Agent.Driver.Core.Domains;
 
 /// <summary>Owns durable transitions. Reads bypass cached snapshots; writes are conditional replacements.</summary>
 public sealed partial class AgentJobDomain(Lazy<IRepository<AgentJob>> repository,
-    IEnumerable<IDomainEventHandler<IDomain<AgentJob>>> handlers) : GenericDomain<AgentJob>(repository, handlers)
+    IEnumerable<IDomainEventHandler<IDomain<AgentJob>>> handlers,
+    IJobMaintenanceIndex? maintenanceIndex = null) : GenericDomain<AgentJob>(repository, handlers)
 {
     public async Task<AgentJob?> ReadCurrentAsync(CancellationToken cancellationToken)
     {
@@ -178,6 +179,10 @@ public sealed partial class AgentJobDomain(Lazy<IRepository<AgentJob>> repositor
                 ContinuationErrorCode = (int)GatewayError.UpstreamOutcomeUnknown }; }
             if (next.ContinuationStateCode == (int)JobContinuationState.Pending && next.ContinuationExpiresUtc <= now)
             { next = next with { ContinuationStateCode = (int)JobContinuationState.Held, ContinuationErrorCode = (int)GatewayError.Forbidden }; }
+            if (next.ResultStateCode != (int)JobResultState.Purged && next.ProviderRunId is not null
+                && !JobFollowUp.IsTerminalProvider(next.ProviderStateCode) && now >= next.CapabilityExpiresUtc
+                && (next.NextPollUtc is null || next.NextPollUtc < next.CapabilityExpiresUtc))
+            { next = next with { NextPollUtc = next.CapabilityExpiresUtc }; }
             if (next.ResultStateCode == (int)JobResultState.Pending && now >= next.ResultDeadlineUtc)
             {
                 next = next with { ResultStateCode = (int)JobResultState.DeadlineExceeded };
@@ -204,6 +209,12 @@ public sealed partial class AgentJobDomain(Lazy<IRepository<AgentJob>> repositor
     public Task<EntityBag<AgentJob>> ReadPageAsync(string workspaceShard, string? cursor, CancellationToken cancellationToken) =>
         Repository.GetAsync(workspaceShard, 1, cursor, cancellationToken: cancellationToken);
 
+    internal async Task<bool> IndexExistingAsync(AgentJob current, CancellationToken token)
+    {
+        if (current.MaintenanceIndexed || current.ResultStateCode == (int)JobResultState.Purged) { return false; }
+        return await TryPersistAsync(current, false, token) is not null;
+    }
+
     private static JobResultReceipt Receipt(AgentJob row, bool duplicate) => new(row.JobId,
         (JobResultState)row.ResultStateCode, (JobOutcome)row.OutcomeCode!, row.ResultHash!, row.ResultReceivedUtc!.Value, duplicate);
 
@@ -213,9 +224,13 @@ public sealed partial class AgentJobDomain(Lazy<IRepository<AgentJob>> repositor
         if (!create && (string.IsNullOrEmpty(next.ETag) || next.ETag == "*"))
         { throw new JobException(JobError.StorageConflict); }
         AgentJob intended = next with { WriteId = Guid.NewGuid().ToString("N") };
+        if (maintenanceIndex is not null)
+        { intended = intended with { MaintenanceIndexed = true, MaintenanceDueUtc = JobMaintenanceSchedule.NextDue(next) }; }
         try
         {
-            if (create) { _ = await Repository.CreateAsync([intended with { }], cancellationToken: cancellationToken); }
+            if (maintenanceIndex is not null)
+            { await maintenanceIndex.WriteAsync(intended, create, next.MaintenanceDueUtc, cancellationToken); }
+            else if (create) { _ = await Repository.CreateAsync([intended with { }], cancellationToken: cancellationToken); }
             else { _ = await Repository.UpdateAsync([intended with { }], cancellationToken: cancellationToken); }
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested) { }

@@ -13,8 +13,8 @@ public sealed class MaintainAgentJobs(AgentJobMaintenanceFlow flow, ILogger<Main
         try
         {
             JobMaintenanceReport report = await flow.ExecuteAsync(cancellationToken);
-            logger.LogInformation("Job maintenance {Pages} {Rows} {Actions} {Failures} {DurationMs}",
-                report.Pages, report.Rows, report.Actions, report.Failures, report.DurationMs);
+            logger.LogInformation("Job maintenance {Pages} {Rows} {Actions} {Failures} {DurationMs} {OldestDueLagMs}",
+                report.Pages, report.Rows, report.Actions, report.Failures, report.DurationMs, report.OldestDueLagMs);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception)

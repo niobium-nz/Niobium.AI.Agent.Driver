@@ -49,6 +49,8 @@ public sealed partial record AgentJob
     public DateTimeOffset? ResultReceivedUtc { get; set; }
     public bool LateArrival { get; set; }
     public DateTimeOffset? PayloadPurgeAfterUtc { get; set; }
+    public bool MaintenanceIndexed { get; set; }
+    public DateTimeOffset? MaintenanceDueUtc { get; set; }
 
     public static string Identity(CallerContext caller, string target, string handoff, string key)
     {

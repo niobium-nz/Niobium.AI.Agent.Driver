@@ -51,7 +51,9 @@ Capabilities use the pinned standard JWT library and HS256 only, with a fixed is
 
 ## Maintenance and retention
 
-`MaintainAgentJobs` is a host-disabled minute timer with additional application guards. Defaults are sixteen one-row pages, a forty-five-second tick budget and a ninety-second workspace-cursor lease. The persisted cursor advances after each page and wraps all sixteen shards. Invalid rows and revoked grants count as failures without starving later rows.
+`MaintainAgentJobs` is a host-disabled minute timer with additional application guards. Defaults are sixteen one-row pages, a forty-five-second tick budget and a ninety-second workspace-cursor lease. Due markers sort by UTC due time inside each job shard. They contain only the job ID and due time in their row key. Job state and marker changes commit in one Table transaction using the authoritative job row's ETag. A confirmed write still requires a matching WriteId and complete job snapshot on read-back.
+
+The due cursor advances through all sixteen shards without reading inactive deduplication rows. A separate cursor uses at most one of the default sixteen pages to index eligible rows from older builds. At a one-page limit, the two cursors alternate ticks. Backfill writes only the job and its derived marker. Its progress through older data can vary with Table query continuations and does not block the due cursor. Failure to process one item advances that cursor so later due work can be considered on the same sweep.
 
 The worker can submit only proven never-attempted registrations after reauthorization. Sending-lease expiry becomes Held, not permission for another POST. Unknown/Held B dispatches and parent notifications are not automatically retried across process recovery because the upstream replay window is not verified. A lease fences storage writes, not the external effects of a paused process.
 
@@ -61,7 +63,7 @@ Result deadline defaults to twenty-four hours plus a one-hour capability grace p
 
 Cleanup requires known initial disposition, elapsed payload retention AND expired callback capability. This preserves duplicate-result receipts during long callback windows even when retention is short. Pending/Sending/Unknown/Held parent notifications prevent automatic purge. Cleanup uses physical replacement to remove payload properties, retaining compact deduplication fingerprints and permitted status/hash metadata. Retrieval reports Purged, never an empty substitute result. Tombstones are not automatically deleted.
 
-This is modest-workload partition scanning, not an index over arbitrary due-time properties. Metrics contain only bounded operational counters. No global quota, high-scale scheduler, exactly-once external execution or automatic resolution of Held jobs is claimed.
+Use `OldestDueLagMs` with `Pages`, `Rows`, `Actions`, `Failures` and `DurationMs` to monitor recovery. The lag is the largest age of a matched due marker visited during the tick and is empty when the worker visits no current due marker. It reflects the checked shards and page budget. Use sustained lag and failures to investigate active backlog, broken grants or storage availability. These metrics contain no job identifiers or payloads.
 
 ## Configuration and rollback
 
@@ -86,5 +88,7 @@ All execution defaults are off. Normal `infra/main.bicepparam` provisions only A
 Upgrade configuration conditionally to version 2 with an immutable result schema/writer and explicit CanStartJob/CanSubmitResult permissions. Version-1 grants never inherit job permissions; CanDispatch remains separate. Additional result-reader policies are not implemented.
 
 Stop new work with EnableTrackedJobs=false while retaining access, keys and safe maintenance for existing jobs. Pause polling/notifications independently. A global gateway/access disable also blocks callbacks and retrieval. Keep the upgraded binary: pre-version-2 binaries cannot safely read version-2 jobs. Retain old signing keys until issued capabilities expire. Identity-key rotation requires a separate compatibility migration; in-place rotation defeats deduplication.
+
+For a rollback that must use a binary predating the due index, stop the maintenance timer and pause starts, polling and parent notification before redeploying. Preserve the job and maintenance tables. Authoritative jobs and deduplication rows retain their original keys, and the bounded backfill can reconcile rows changed by the older binary when you redeploy the indexed version. Before restarting work, inspect outstanding Sending, Unknown and Held states and confirm the expected lag and settings. Follow the [rollback runbook](live-activation-and-rollback.md#graceful-rollback).
 
 Ordinary IaC restores all gateway/job/follow-up flags off. Real activation requires a reviewed authenticated-health/pipeline transition, actual OAuth evidence, approved Table/RBAC/Key Vault inputs and safe telemetry verification. [Protected gateway acceptance](protected-gateway-acceptance.md) supplies read-only checks, not a fabricated live pass. Harmless store-only and parent API-conversation trials still need approved agents, inputs and execution authorization.

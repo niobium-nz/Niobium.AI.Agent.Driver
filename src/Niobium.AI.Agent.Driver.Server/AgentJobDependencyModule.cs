@@ -6,6 +6,7 @@ using Niobium.AI.Agent.Driver.Core.Domains;
 using Niobium.AI.Agent.Driver.Core.Entities;
 using Niobium.AI.Agent.Driver.Core.Flows;
 using Niobium.AI.Agent.Driver.Core.Jobs;
+using Niobium.AI.Agent.Driver.Server.Integration;
 using Niobium.AI.Agent.Driver.Server.Security;
 using Niobium.AI.Agent.Driver.Server.Tools;
 
@@ -18,6 +19,7 @@ public static class AgentJobDependencyModule
         builder.Services.AddDomain<AgentJobDomain, AgentJob>();
         builder.Services.AddDomain<AgentMaintenanceDomain, AgentMaintenance>();
         builder.Services.AddDomain<AgentContinuationRouteDomain, AgentContinuationRoute>();
+        builder.Services.AddTransient<IJobMaintenanceIndex, TableJobMaintenanceIndex>();
         builder.Services.AddOptions<TrackedJobOptions>().BindConfiguration(nameof(TrackedJobOptions))
             .Validate<IOptions<AgentGatewayOptions>>((options, gateway) => !gateway.Value.EnableTrackedJobAccess || options.IsValid(),
                 "Tracked job access requires dedicated strong keys and bounded limits.").ValidateOnStart();
