@@ -55,6 +55,8 @@ Capabilities use the pinned standard JWT library and HS256 only, with a fixed is
 
 The worker can submit only proven never-attempted registrations after reauthorization. Sending-lease expiry becomes Held, not permission for another POST. Unknown/Held B dispatches and parent notifications are not automatically retried across process recovery because the upstream replay window is not verified. A lease fences storage writes, not the external effects of a paused process.
 
+Before claiming the first send, recovery checks the stored request against the current global and target input limits and both conversation reuse settings. A policy failure conditionally records Rejected with a safe error code on the same job. The stored request and deduplication identity are preserved. An authorized reader can see the rejection in job status, and the restricted operator record can use the stored error code for diagnosis.
+
 Result deadline defaults to twenty-four hours plus a one-hour capability grace period. A valid late callback can change DeadlineExceeded to Available with a late flag; the deadline does not cancel B. Known Accepted/Rejected jobs with no result become ClosedWithoutResult after capability expiry.
 
 Cleanup requires known initial disposition, elapsed payload retention AND expired callback capability. This preserves duplicate-result receipts during long callback windows even when retention is short. Pending/Sending/Unknown/Held parent notifications prevent automatic purge. Cleanup uses physical replacement to remove payload properties, retaining compact deduplication fingerprints and permitted status/hash metadata. Retrieval reports Purged, never an empty substitute result. Tombstones are not automatically deleted.

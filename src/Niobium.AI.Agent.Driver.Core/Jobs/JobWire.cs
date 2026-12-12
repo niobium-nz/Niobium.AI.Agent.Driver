@@ -71,8 +71,24 @@ public static class JobWire
     public static PreparedDispatch Prepare(AgentJob job, IJobCapabilities capabilities, int maxBodyBytes)
     {
         job.RequireValid();
+        StartAgentJobRequest request = ReadRequest(job);
+        return Prepare(job, request, capabilities, maxBodyBytes);
+    }
+
+    internal static StartAgentJobRequest ReadRequest(AgentJob job)
+    {
         if (job.RequestJson is null) { throw new JobException(JobError.JobUnavailable); }
-        StartAgentJobRequest request = JsonSerializer.Deserialize<StartAgentJobRequest>(job.RequestJson, GatewayJson.Options)!;
+        try
+        {
+            return JsonSerializer.Deserialize<StartAgentJobRequest>(job.RequestJson, GatewayJson.Options)
+                ?? throw new JobException(JobError.JobUnavailable);
+        }
+        catch (JsonException) { throw new JobException(JobError.JobUnavailable); }
+    }
+
+    internal static PreparedDispatch Prepare(AgentJob job, StartAgentJobRequest request,
+        IJobCapabilities capabilities, int maxBodyBytes)
+    {
         string envelope = JsonSerializer.Serialize(new
         {
             schema = "niobium.agent-job.v1", job_id = job.JobId, handoff_id = job.HandoffId,

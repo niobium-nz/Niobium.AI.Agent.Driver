@@ -134,6 +134,95 @@ public sealed class AgentJobFlowTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task RecoveryRejectsInputAboveTheCurrentLimit(bool global)
+    {
+        AgentJobFixture f = new();
+        await f.SeedAsync();
+        AgentJob row = await f.RegisterAsync();
+        if (global) { f.Gateway.MaxInputBytes = 1; }
+        else
+        {
+            AgentRegistration target = (await f.Legacy.Registrations.RetrieveAsync(f.Owner.WorkspaceKey, row.TargetAgent))!;
+            await f.Legacy.Registrations.UpdateAsync([target with { MaxInputBytes = 1 }]);
+        }
+
+        await AssertPolicyRejectionAsync(f, row, GatewayError.InputTooLarge);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task RecoveryRejectsConversationReuseDisabledAfterRegistration(bool global)
+    {
+        AgentJobFixture f = new();
+        await f.SeedAsync();
+        f.Gateway.AllowConversationReuse = true;
+        AgentRegistration target = (await f.Legacy.Registrations.RetrieveAsync(f.Owner.WorkspaceKey, f.Request.TargetAgent))!;
+        await f.Legacy.Registrations.UpdateAsync([target with { AllowConversationReuse = true }]);
+        string request = JobWire.CanonicalRequest(f.Request with { ConversationKey = "synthetic-conversation" }, f.Gateway);
+        AgentJob intended = f.Intent() with
+        {
+            RequestJson = request, RequestFingerprint = JobWire.Hash(request),
+            ProviderConversationKey = StableIdentity.Derive("frozen-provider-conversation")
+        };
+        AgentJob row = await f.Domain(intended.JobId).RegisterAsync(intended, default);
+        if (global) { f.Gateway.AllowConversationReuse = false; }
+        else
+        {
+            target = (await f.Legacy.Registrations.RetrieveAsync(f.Owner.WorkspaceKey, row.TargetAgent))!;
+            await f.Legacy.Registrations.UpdateAsync([target with { AllowConversationReuse = false }]);
+        }
+
+        await AssertPolicyRejectionAsync(f, row, GatewayError.Forbidden);
+    }
+
+    [TestMethod]
+    public async Task RecoveryPolicyRejectionPreservesACompetingSendClaim()
+    {
+        AgentJobFixture f = new();
+        await f.SeedAsync();
+        AgentJob row = await f.RegisterAsync();
+        f.Gateway.MaxInputBytes = 1;
+        f.Jobs.BeforeUpdate = _ => f.Jobs.Mutate(row.WorkspaceShard, row.JobId, current => current with
+        {
+            DispatchStateCode = (int)JobDispatchState.Sending, Attempts = 1,
+            FirstAttemptUtc = f.Clock.Now, LeaseOwner = Guid.NewGuid().ToString("N"),
+            LeaseUntilUtc = f.Clock.Now.AddMinutes(2), ClaimGeneration = 1
+        });
+
+        AgentJob observed = await f.Flow.DispatchRegisteredAsync(row, default);
+
+        Assert.AreEqual(JobDispatchState.Sending, observed.Status().DispatchState);
+        Assert.AreEqual(1, observed.Attempts);
+        Assert.IsNull(observed.LastErrorCode);
+        Assert.AreEqual(0, f.Provider.Calls.Count);
+        Assert.AreEqual(observed, await f.ReadAsync(row.JobId));
+    }
+
+    private static async Task AssertPolicyRejectionAsync(AgentJobFixture fixture, AgentJob row, GatewayError expected)
+    {
+        fixture.Jobs.LoseResponses = 1;
+        AgentJob rejected = await fixture.Flow.DispatchRegisteredAsync(row, default);
+
+        Assert.AreEqual(JobDispatchState.Rejected, rejected.Status().DispatchState);
+        Assert.AreEqual((int)expected, rejected.LastErrorCode);
+        Assert.AreEqual(0, rejected.Attempts);
+        Assert.AreEqual(row.ClaimGeneration, rejected.ClaimGeneration);
+        Assert.IsNull(rejected.FirstAttemptUtc);
+        Assert.IsNull(rejected.LeaseOwner);
+        Assert.AreEqual(row.RequestJson, rejected.RequestJson);
+        Assert.AreEqual(row.RequestFingerprint, rejected.RequestFingerprint);
+        Assert.AreEqual(row.ProviderConversationKey, rejected.ProviderConversationKey);
+        Assert.AreNotEqual(row.WriteId, rejected.WriteId);
+        Assert.AreEqual(rejected, await fixture.ReadAsync(row.JobId));
+        Assert.AreEqual(rejected.Status(), await fixture.Flow.StatusAsync(new() { JobId = row.JobId }, fixture.Owner, default));
+        Assert.AreEqual(rejected, await fixture.Flow.DispatchRegisteredAsync(row, default));
+        Assert.AreEqual(0, fixture.Provider.Calls.Count);
+    }
+
+    [TestMethod]
     public async Task JobIdAloneCannotReadOrCompleteAndRevocationTakesEffectImmediately()
     {
         AgentJobFixture f = new(); await f.SeedAsync(); AgentJob row = await f.RegisterAsync();
