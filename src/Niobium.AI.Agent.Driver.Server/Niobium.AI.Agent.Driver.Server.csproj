@@ -24,9 +24,9 @@
     <!-- Pin the patched transitive dependency for GHSA-jhxf-6qff-p2jg. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.22.0" />
-    <PackageReference Include="Niobium.Database.StorageTable" Version="4.2.66" />
-    <PackageReference Include="Niobium.Platform.StorageTable" Version="4.2.70" />
-    <PackageReference Include="Niobium.Platform.Functions" Version="4.2.70" />
+    <PackageReference Include="Niobium.Database.StorageTable" Version="5.0.142" />
+    <PackageReference Include="Niobium.Platform.StorageTable" Version="5.0.142" />
+    <PackageReference Include="Niobium.Platform.Functions" Version="5.0.139" />
     <ProjectReference Include="../Niobium.AI.Agent.Driver.Core/Niobium.AI.Agent.Driver.Core.csproj" />
   </ItemGroup>
   <Target Name="RecordDeploymentCommit" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="InitializeSourceControlInformation">
